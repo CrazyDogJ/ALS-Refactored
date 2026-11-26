@@ -365,9 +365,13 @@ void UAlsCharacterMovementComponent_Extend::UpdateWaterInfoForSwim()
 			EWaterBodyQueryFlags::ComputeLocation
 			| EWaterBodyQueryFlags::ComputeNormal
 			| EWaterBodyQueryFlags::ComputeImmersionDepth
-			| EWaterBodyQueryFlags::ComputeVelocity
-			| EWaterBodyQueryFlags::IncludeWaves;
+			| EWaterBodyQueryFlags::ComputeVelocity;
 
+		if (GetMovementSettingsExtendSafe()->SwimmingSettings.bIncludeWave)
+		{
+			QueryFlags |= EWaterBodyQueryFlags::IncludeWaves;
+		}
+		
 		bool IsInWater = false;
 		bool bHasSample = false;
 		FVector HighestPlaneLocation = FVector::ZeroVector;
