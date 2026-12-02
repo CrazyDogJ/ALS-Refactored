@@ -8,6 +8,7 @@ namespace AlsLocomotionModeTags
 	UE_DEFINE_GAMEPLAY_TAG(FreeClimbing, FName{TEXTVIEW("Als.LocomotionMode.FreeClimbing")})
 	UE_DEFINE_GAMEPLAY_TAG(RopeSwing, FName{TEXTVIEW("Als.LocomotionMode.RopeSwing")})
 	UE_DEFINE_GAMEPLAY_TAG(Gliding, FName{TEXTVIEW("Als.LocomotionMode.Gliding")})
+	UE_DEFINE_GAMEPLAY_TAG(ClimbDownLedge, FName{TEXTVIEW("Als.LocomotionMode.ClimbDownLedge")})
 }
 
 namespace AlsLocomotionActionTags

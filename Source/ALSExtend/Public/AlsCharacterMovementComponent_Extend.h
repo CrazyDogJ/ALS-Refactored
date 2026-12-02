@@ -22,6 +22,7 @@ class ALSEXTEND_API UAlsCharacterMovementComponent_Extend : public UAlsCharacter
 	GENERATED_BODY()
 
 	friend AAlsCharacter_Extend;
+	friend class FAlsSavedMove_Extend;
 
 private:
 	//adjust for swimming
@@ -118,6 +119,9 @@ private:
 	float TryEnterClimbTime = 0.0f;
 
 	bool bSwimToClimb = false;
+	bool bClimbDownHandoffReady = false;
+	bool bClimbDownClientWantsToClimb = false;
+	bool bRequireClimbApprovalAfterLedge = false;
 
 	//爬下边缘检测结果
 	TArray<FHitResult> CurrentDownHits;
@@ -141,6 +145,7 @@ private:
 	void UpdateClimbingBase();
 
 	void PhysClimbing(float deltaTime, int32 Iterations);
+	void PhysClimbDownLedge(float DeltaTime);
 
 	static float AngleToZ(const float InAngle)
 	{
@@ -244,6 +249,9 @@ public:
 	
 	UFUNCTION(BlueprintPure, Category = "Character Movement: Climbing")
 	bool IsClimbing() const;
+
+	UFUNCTION(BlueprintPure, Category = "Character Movement: Climbing")
+	bool IsClimbingDownLedge() const { return MovementMode == MOVE_Custom && CustomMovementMode == CMOVE_ClimbDownLedge; }
 	
 	bool CanStartClimbing(float& HorizontalAccelerationDegrees, TArray<FHitResult>& InCurrentWallHits, FHitResult& InVelocityWallHit, const
 	                      FVector& CompLoc, const FVector& CompForwardVec, const bool bSkipEyeTrace = false) const;

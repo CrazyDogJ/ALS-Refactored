@@ -164,6 +164,8 @@ protected:
 	bool OnCalculateCamera(float DeltaTime, FMinimalViewInfo& ViewInfo);
 
 private:
+	void RefreshGameplayPoseNotRendered() const;
+	
 	void RefreshMeshProperties() const;
 
 	void RefreshMovementBase();

@@ -832,7 +832,18 @@ void UAlsCharacterMovementComponent_Extend::PhysClimbing(float deltaTime, int32 
 
 	const FVector OldLocation = UpdatedComponent->GetComponentLocation();
 
-	ComputeSurfaceInfo(CurrentWallHits, CurrentClimbingPosition, CurrentClimbingNormal, VelocityWallHit.ImpactNormal, UpdatedComponent->GetComponentLocation());
+	bool bAllCollided;
+	SweepAndStoreWallHits(CurrentWallHits, VelocityWallHit, bAllCollided, OldLocation, UpdatedComponent->GetForwardVector());
+	ComputeSurfaceInfo(CurrentWallHits, CurrentClimbingPosition, CurrentClimbingNormal, VelocityWallHit.ImpactNormal, OldLocation);
+
+	// Remote observers keep the replicated mode, base and velocity. Their wall samples are for animation.
+	if (CharacterOwner->GetLocalRole() == ROLE_SimulatedProxy)
+	{
+		FHitResult Hit;
+		const FQuat Rotation = CurrentClimbingNormal.IsNearlyZero() ? UpdatedComponent->GetComponentQuat() : GetClimbingRotation(deltaTime);
+		SafeMoveUpdatedComponent(Velocity * deltaTime, Rotation, true, Hit);
+		return;
+	}
 
 	UpdateClimbingBase();
 
@@ -1147,10 +1158,8 @@ const UAlsMovementSettings_Extend* UAlsCharacterMovementComponent_Extend::GetMov
 
 void UAlsCharacterMovementComponent_Extend::EnterClimbing()
 {
-	if (bWantsToClimb == false)
-	{
-		bWantsToClimb = true;
-	}
+	bRequireClimbApprovalAfterLedge = false;
+	bWantsToClimb = true;
 }
 
 void UAlsCharacterMovementComponent_Extend::CancelClimbing()
@@ -1805,7 +1814,28 @@ void UAlsCharacterMovementComponent_Extend::OnMovementModeChanged(EMovementMode 
 	{
 		bWantsToGlide = false;
 	}
-	
+	const bool bWasClimbingDownLedge = PreviousMovementMode == MOVE_Custom && PreviousCustomMode == CMOVE_ClimbDownLedge;
+	if (bWasClimbingDownLedge)
+	{
+		bClimbDownClientWantsToClimb = false;
+	}
+	// The owner may have predicted FreeClimb by the time the server corrects it to Falling.
+	const bool bWasPredictedGrab = bClimbDownHandoffReady && PreviousMovementMode == MOVE_Custom && PreviousCustomMode == CMOVE_FreeClimb;
+	if ((bWasClimbingDownLedge || bWasPredictedGrab) && !IsClimbing() && !IsClimbingDownLedge() &&
+		CharacterOwner->GetLocalRole() > ROLE_SimulatedProxy)
+	{
+		bRequireClimbApprovalAfterLedge = MovementMode == MOVE_Falling;
+		CancelClimbing();
+	}
+	if (MovementMode != MOVE_Falling && !IsClimbingDownLedge())
+	{
+		bRequireClimbApprovalAfterLedge = false;
+		if (!IsClimbing())
+		{
+			bClimbDownHandoffReady = false;
+		}
+	}
+
 	// Set back to default half height and radius (Only swimming or climbing)
 	if ((PreviousMovementMode == MOVE_Swimming && !IsSwimming()) ||
 		(PreviousMovementMode == MOVE_Custom && PreviousCustomMode == CMOVE_FreeClimb && !IsClimbing()))
@@ -1850,9 +1880,6 @@ void UAlsCharacterMovementComponent_Extend::OnMovementModeChanged(EMovementMode 
 				//Cast<AAlsCharacter_Extend>(CharacterOwner)->UpdateMeshRelativeLocation(Settings.CapsuleHalfHeight, true);
 			}
 		}
-		
-		bool Temp;
-		SweepAndStoreWallHits(CurrentWallHits, VelocityWallHit, Temp, UpdatedComponent->GetComponentLocation(), UpdatedComponent->GetForwardVector());
 	}
 
 	if (PreviousMovementMode == MOVE_Custom && PreviousCustomMode == CMOVE_FreeClimb)
@@ -1884,10 +1911,28 @@ void UAlsCharacterMovementComponent_Extend::PhysCustom(float deltaTime, int32 It
 	{
 		PhysGliding(deltaTime, Iterations);	
 	}
+	else if (CustomMovementMode == CMOVE_ClimbDownLedge)
+	{
+		PhysClimbDownLedge(deltaTime);
+	}
 	else
 	{
 		Super::PhysCustom(deltaTime, Iterations);
 	}
+}
+
+void UAlsCharacterMovementComponent_Extend::PhysClimbDownLedge(float DeltaTime)
+{
+	if (DeltaTime < MIN_TICK_TIME)
+	{
+		return;
+	}
+
+	// Motion Warping has already transformed the animation root motion. CMC applies its rotation after physics.
+	Velocity = FVector::ZeroVector;
+	ApplyRootMotionToVelocity(DeltaTime);
+	FHitResult Hit;
+	SafeMoveUpdatedComponent(Velocity * DeltaTime, UpdatedComponent->GetComponentQuat(), true, Hit);
 }
 
 void UAlsCharacterMovementComponent_Extend::RefreshGroundedMovementSettings()
@@ -2048,14 +2093,46 @@ void UAlsCharacterMovementComponent_Extend::UpdateFromCompressedFlags(uint8 Flag
 	//UpdateFromCompressed flags simply copies the flags from the saved move into the movement component.
 	//It basically just resets the movement component to the state when the move was made so it can simulate from there.
 	bWantsToJumpOutOfWater = (Flags & FAlsSavedMove_Extend::FLAG_JumpOutWater) != 0;
-	bWantsToClimb = (Flags & FAlsSavedMove_Extend::FLAG_Climb) != 0;
 	bWantsToGlide = (Flags & FAlsSavedMove_Extend::FLAG_Glide) != 0;
+	const bool bMoveWantsToClimb = (Flags & FAlsSavedMove_Extend::FLAG_Climb) != 0;
+	if (IsClimbingDownLedge())
+	{
+		// Only EnterClimbing() from the local ability/Blueprint may accept the grab.
+		if (CharacterOwner->HasAuthority())
+		{
+			bClimbDownClientWantsToClimb = bMoveWantsToClimb;
+		}
+		return;
+	}
+	// A predicted FreeClimb move can arrive after the server denied the grab and started falling.
+	// A fresh EnterClimbing() reopens climbing immediately if the ability subsequently accepts.
+	bWantsToClimb = !bRequireClimbApprovalAfterLedge && bMoveWantsToClimb;
+
+	// A move recorded during the montage can arrive after the wall check chose climbing or falling.
+	const auto* MoveData = GetCurrentNetworkMoveData();
+	if (MoveData && bWantsToClimb != IsClimbing())
+	{
+		TEnumAsByte<EMovementMode> Mode, GroundMode;
+		uint8 CustomMode;
+		UnpackNetworkMovementMode(MoveData->MovementMode, Mode, CustomMode, GroundMode);
+		if (Mode == MOVE_Custom && CustomMode == CMOVE_ClimbDownLedge)
+		{
+			bWantsToClimb = IsClimbing();
+		}
+	}
 }
 
 void UAlsCharacterMovementComponent_Extend::UpdateCharacterStateBeforeMovement(float DeltaSeconds)
 {
+	const bool bClimbingDownLedge = IsClimbingDownLedge();
+	if (bClimbingDownLedge && !(bClimbDownHandoffReady && bWantsToClimb))
+	{
+		Super::UpdateCharacterStateBeforeMovement(DeltaSeconds);
+		return;
+	}
+
 	// Only that agent can swim should check.
-	if (CanEverSwim())
+	if (!bClimbingDownLedge && CanEverSwim())
 	{
 		// Update water
 		UpdateWaterInfoForSwim();
@@ -2087,16 +2164,16 @@ void UAlsCharacterMovementComponent_Extend::UpdateCharacterStateBeforeMovement(f
 	}
 
 	// Enter glide.
-	if (bWantsToGlide && CharacterOwner->GetLocalRole() != ROLE_SimulatedProxy)
+	if (!bClimbingDownLedge && bWantsToGlide && CharacterOwner->GetLocalRole() != ROLE_SimulatedProxy)
 	{
 		SetMovementMode(MOVE_Custom, CMOVE_Gliding);
 	}
 
 	// Bots are not able to free climb.
-	if (GetPawnOwner()->IsPlayerControlled())
+	if (CharacterOwner->GetLocalRole() > ROLE_SimulatedProxy && GetPawnOwner()->IsPlayerControlled())
 	{
 		// Update free climbing
-		if (bWantsToClimb && CharacterOwner->GetLocalRole() != ROLE_SimulatedProxy)
+		if (bWantsToClimb)
 		{
 			SetMovementMode(MOVE_Custom, CMOVE_FreeClimb);
 		}
@@ -2106,9 +2183,6 @@ void UAlsCharacterMovementComponent_Extend::UpdateCharacterStateBeforeMovement(f
 			{
 				bSwimToClimb = false;
 			}
-			//Climb check
-			bool bAllCollided;
-			SweepAndStoreWallHits(CurrentWallHits, VelocityWallHit, bAllCollided, UpdatedComponent->GetComponentLocation(), UpdatedComponent->GetForwardVector());
 		}
 		else if (Acceleration.Length() > 1.0f &&
 			!IsCrouching() &&
@@ -2701,7 +2775,10 @@ void FAlsSavedMove_Extend::PrepMoveFor(ACharacter* Character)
 	if (UAlsCharacterMovementComponent_Extend* CharMov = Cast<UAlsCharacterMovementComponent_Extend>(Character->GetCharacterMovement()))
 	{
 		CharMov->bWantsToJumpOutOfWater = bSavedWantsToJumpOutOfWater;
-		CharMov->bWantsToClimb = bSavedWantsToClimb;
+		if (!CharMov->IsClimbingDownLedge() && !CharMov->bRequireClimbApprovalAfterLedge)
+		{
+			CharMov->bWantsToClimb = bSavedWantsToClimb;
+		}
 		CharMov->bWantsToGlide = bSavedWantsToGlide;
 	}
 }

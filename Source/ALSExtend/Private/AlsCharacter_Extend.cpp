@@ -10,6 +10,8 @@
 #include "AlsAnimationInstance_Extend.h"
 #include "AlsAttributeSet.h"
 #include "AlsCharacterMovementComponent_Extend.h"
+#include "Animation/AnimInstance.h"
+#include "Animation/AnimMontage.h"
 #include "Utility/CustomMovementMode.h"
 #include "Components/CapsuleComponent.h"
 #include "Engine/SkeletalMesh.h"
@@ -55,6 +57,7 @@ void AAlsCharacter_Extend::Tick(float DeltaSeconds)
 	
 	RefreshSwimmingRotation(DeltaSeconds);
 	RefreshGlidingRotation(DeltaSeconds);
+	RefreshClimbDownLedge();
 
 	if (MovementComponent_Extend->IsClimbing())
 	{
@@ -245,6 +248,24 @@ void AAlsCharacter_Extend::OnMovementModeChanged(EMovementMode PrevMovementMode,
 	if (GetCharacterMovement()->MovementMode == MOVE_Custom && GetCharacterMovement()->CustomMovementMode == ECustomMovementMode::CMOVE_FreeClimb)
 	{
 		SetLocomotionMode(AlsLocomotionModeTags::FreeClimbing);
+	}
+	if (GetCharacterMovement()->MovementMode == MOVE_Custom && GetCharacterMovement()->CustomMovementMode == CMOVE_ClimbDownLedge)
+	{
+		// Entering MOVE_Custom clears the old walking base, even if the ledge is on the same platform.
+		if (ClimbDownBase.IsValid())
+		{
+			MovementComponent_Extend->SetCharacterBase(ClimbDownBase.Get(), ClimbDownBaseBone);
+		}
+		else if (GetLocalRole() == ROLE_SimulatedProxy)
+		{
+			const auto& RepBase = GetReplicatedBasedMovement();
+			auto Base = MovementBaseUtility::GetMovementBaseDataFromPhysicsOwner(RepBase.MovementBaseInterfaceData.PhysicsObjectOwner.Get());
+			if (Base.IsValid())
+			{
+				GetCharacterMovement()->SetBase(&Base, RepBase.BoneName);
+			}
+		}
+		SetLocomotionMode(AlsLocomotionModeTags::ClimbDownLedge);
 	}
 	if (GetCharacterMovement()->MovementMode == MOVE_Custom && GetCharacterMovement()->CustomMovementMode == ECustomMovementMode::CMOVE_RopeSwing)
 	{
@@ -451,7 +472,7 @@ void AAlsCharacter_Extend::TryClimbDownLedge()
 	{
 		if (GetLocalRole() >= ROLE_Authority)
 		{
-			MulticastClimbDownLedge();
+			StartClimbDownLedge();
 		}
 		else
 		{
@@ -463,30 +484,79 @@ void AAlsCharacter_Extend::TryClimbDownLedge()
 
 void AAlsCharacter_Extend::ServerClimbDownLedge_Implementation()
 {
-	MulticastClimbDownLedge();
-	ForceNetUpdate();
+	StartClimbDownLedge();
 }
 
-void AAlsCharacter_Extend::MulticastClimbDownLedge_Implementation()
+void AAlsCharacter_Extend::MulticastClimbDownLedge_Implementation(const FClimbDownParams& Params)
 {
-	ClimbDownLedgeImplementation();
+	if (!HasAuthority())
+	{
+		PlayClimbDownLedge(Params);
+	}
 }
 
-void AAlsCharacter_Extend::OnClimbDownMontageBlendOut(UAnimMontage* Montage, bool bInterrupted)
+void AAlsCharacter_Extend::RefreshClimbDownLedge()
 {
-	// 修复：配置可在播放中替换，按已绑定的动作结束状态。
-	if (GetLocomotionAction() != AlsLocomotionActionTags::ClimbDownLedge)
+	const bool bResolveMovement = GetLocalRole() > ROLE_SimulatedProxy && MovementComponent_Extend->IsClimbingDownLedge();
+	if (ClimbDownMontageInstanceId == INDEX_NONE && !bResolveMovement)
 	{
 		return;
 	}
 
-	// GetCharacterMovement()->StopMovementImmediately();
-	// GetCharacterMovement()->SetMovementMode(MOVE_Falling);
-	SetLocomotionAction(FGameplayTag::EmptyTag);
-	K2_AutoTryClimb();
+	auto* Anim = GetMesh() ? GetMesh()->GetAnimInstance() : nullptr;
+	const auto* Instance = Anim ? Anim->GetMontageInstanceForID(ClimbDownMontageInstanceId) : nullptr;
+	const bool bHasMontage = Instance && Instance->IsValid();
+	if (bHasMontage && !Instance->IsStopped())
+	{
+		return;
+	}
+
+	// Request the grab during blend-out, when the climbing pose can still blend under the montage.
+	// A remote server may already have run the predicted ability. Plain Blueprint implementations
+	// instead signal the owner request through the saved move and run their own acceptance check here.
+	const bool bCanRequest = IsLocallyControlled() || MovementComponent_Extend->bClimbDownClientWantsToClimb ||
+		MovementComponent_Extend->bWantsToClimb;
+	const auto Action = GetLocomotionAction();
+	if (bResolveMovement && bCanRequest && ClimbDownMontageInstanceId != INDEX_NONE &&
+		!MovementComponent_Extend->bClimbDownHandoffReady &&
+		(!Action.IsValid() || Action == AlsLocomotionActionTags::ClimbDownLedge) && IsPlayerControlled())
+	{
+		float AccelerationAngle;
+		if (MovementComponent_Extend->CanStartClimbing(AccelerationAngle,
+			MovementComponent_Extend->CurrentWallHits, MovementComponent_Extend->VelocityWallHit,
+			GetActorLocation(), GetActorForwardVector(), true))
+		{
+			MovementComponent_Extend->bClimbDownHandoffReady = true;
+			if (Action == AlsLocomotionActionTags::ClimbDownLedge)
+			{
+				SetLocomotionAction(FGameplayTag::EmptyTag);
+			}
+			if (!MovementComponent_Extend->bWantsToClimb)
+			{
+				K2_AutoTryClimb();
+			}
+		}
+	}
+
+	if (bHasMontage)
+	{
+		return;
+	}
+
+	ClimbDownMontageInstanceId = INDEX_NONE;
+	ClimbDownBase.Reset();
+	if (GetLocomotionAction() == AlsLocomotionActionTags::ClimbDownLedge)
+	{
+		SetLocomotionAction(FGameplayTag::EmptyTag);
+	}
+	if (bResolveMovement && MovementComponent_Extend->IsClimbingDownLedge() &&
+		!(MovementComponent_Extend->bClimbDownHandoffReady && MovementComponent_Extend->bWantsToClimb))
+	{
+		MovementComponent_Extend->SetMovementMode(MOVE_Falling);
+	}
 }
 
-void AAlsCharacter_Extend::ClimbDownLedgeImplementation()
+void AAlsCharacter_Extend::StartClimbDownLedge()
 {
 	// Init Check
 	if (!MovementSettings_Extend)
@@ -517,19 +587,32 @@ void AAlsCharacter_Extend::ClimbDownLedgeImplementation()
 		DownLoc, FVector::OneVector),
 		CurrentFloorComp->GetSocketTransform(BasedMovement.BoneName));
 
-	auto Params = FClimbDownParams(CurrentFloorComp, BasedMovement.BoneName, TransformA, TransformB);
+	const FClimbDownParams Params{CurrentFloorComp, BasedMovement.BoneName, TransformA, TransformB};
+	if (PlayClimbDownLedge(Params))
+	{
+		MulticastClimbDownLedge(Params);
+		ForceNetUpdate();
+	}
+}
 
-	// Log
-	UE_LOG(LogTemp, Warning, TEXT("Climb down params : Component : %s, Bone Name : %s Transform_A : %s, Transform_B : %s"),
-		*Params.Component->GetName(), *Params.SocketName.ToString(), *Params.Transform_A.ToString(), *Params.Transform_B.ToString())
-
-	// 修复：在进入飞行模式前确认蒙太奇可播放且已取得结束回调。
+bool AAlsCharacter_Extend::PlayClimbDownLedge(const FClimbDownParams& Params)
+{
 	auto* Anim = GetMesh() ? GetMesh()->GetAnimInstance() : nullptr;
-	auto* Montage = MovementSettings_Extend->ClimbingSettings.ClimbDownMontage;
-	if (!Anim || !Montage || !MotionWarpingComponent || Anim->Montage_Play(Montage) <= 0.0f) return;
-	auto* BlendOut = Anim->Montage_GetBlendingOutDelegate(Montage);
-	if (!BlendOut) return;
-	BlendOut->BindUFunction(this, TEXT("OnClimbDownMontageBlendOut"));
+	auto* Montage = MovementSettings_Extend ? MovementSettings_Extend->ClimbingSettings.ClimbDownMontage : nullptr;
+	if (!Anim || !Montage || !IsValid(Params.Component) || !MotionWarpingComponent || Anim->Montage_Play(Montage) <= 0.0f)
+	{
+		return false;
+	}
+	const auto* Instance = Anim->GetActiveInstanceForMontage(Montage);
+	if (!Instance)
+	{
+		return false;
+	}
+	// Network corrections can re-enter the ledge mode during the same montage. Request its ability once.
+	MovementComponent_Extend->bClimbDownHandoffReady = false;
+	ClimbDownMontageInstanceId = Instance->GetInstanceID();
+	ClimbDownBase = Params.Component;
+	ClimbDownBaseBone = Params.SocketName;
 
 	// Execute
 	MotionWarpingComponent->AddOrUpdateWarpTargetFromComponent(MovementSettings_Extend->ClimbingSettings.WarpTarget_A,
@@ -540,13 +623,17 @@ void AAlsCharacter_Extend::ClimbDownLedgeImplementation()
 													   Params.Component, Params.SocketName, true,
 													   Params.Transform_B.GetLocation(), Params.Transform_B.GetRotation().Rotator());
 
-	// Start climb down ledge
-	GetCharacterMovement()->SetMovementMode(MOVE_Flying);
-	// Set base movement primitive component
-	FMovementBaseInterfaceData MovementBaseData{Params.Component};
-	GetCharacterMovement()->SetBase(&MovementBaseData, Params.SocketName);
-	// Set action.
+	if (MovementComponent_Extend->IsClimbingDownLedge())
+	{
+		// The replicated mode can arrive before the multicast carrying the socket and warp targets.
+		MovementComponent_Extend->SetCharacterBase(Params.Component, Params.SocketName);
+	}
+	else if (GetLocalRole() > ROLE_SimulatedProxy)
+	{
+		MovementComponent_Extend->SetMovementMode(MOVE_Custom, CMOVE_ClimbDownLedge);
+	}
 	SetLocomotionAction(AlsLocomotionActionTags::ClimbDownLedge);
+	return true;
 }
 
 void AAlsCharacter_Extend::SetLookCompAndSocket(UPrimitiveComponent* InComp, const FName& SocketName, const FVector& TargetOffset)
@@ -1027,7 +1114,7 @@ void AAlsCharacter_Extend::OnMeshHit(UPrimitiveComponent* HitComponent, AActor* 
 void AAlsCharacter_Extend::OnCapsuleHit(UPrimitiveComponent* HitComponent, AActor* OtherActor,
 	UPrimitiveComponent* OtherComponent, FVector NormalImpulse, const FHitResult& Hit)
 {
-	if (!GetCharacterMovement())
+	if (GetLocalRole() <= ROLE_SimulatedProxy || !GetCharacterMovement())
 	{
 		return;
 	}

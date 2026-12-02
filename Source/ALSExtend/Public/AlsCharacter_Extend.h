@@ -142,6 +142,15 @@ protected:
 	void RefreshGlidingRotation(float DeltaTime);
 	
 	void UpdateMeshRelativeLocation(float DefaultHalfHeight, bool bShouldMoveComp = false);
+
+private:
+	int32 ClimbDownMontageInstanceId{INDEX_NONE};
+	TWeakObjectPtr<UPrimitiveComponent> ClimbDownBase;
+	FName ClimbDownBaseBone;
+	void StartClimbDownLedge();
+	bool PlayClimbDownLedge(const FClimbDownParams& Params);
+	void RefreshClimbDownLedge();
+
 public:
 	explicit AAlsCharacter_Extend(const FObjectInitializer& ObjectInitializer);
 
@@ -156,12 +165,7 @@ public:
 	void ServerClimbDownLedge();
 
 	UFUNCTION(NetMulticast, Reliable)
-	void MulticastClimbDownLedge();
-
-	UFUNCTION()
-	void OnClimbDownMontageBlendOut(UAnimMontage* Montage, bool bInterrupted);
-	
-	void ClimbDownLedgeImplementation();
+	void MulticastClimbDownLedge(const FClimbDownParams& Params);
 	// Climb down ledge
 	
 	UFUNCTION(BlueprintCallable, Category = "View")

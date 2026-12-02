@@ -334,6 +334,31 @@ bool AAlsCharacter::OnCalculateCamera_Implementation(float DeltaTime, FMinimalVi
 	return false;
 }
 
+void AAlsCharacter::RefreshGameplayPoseNotRendered() const
+{
+	const auto SkelMesh = GetMesh();
+	if (!SkelMesh)
+	{
+		return;
+	}
+	
+	if (!SkelMesh->GetOwner()->HasAuthority())
+	{
+		return;
+	}
+	
+	if (!SkelMesh->bRecentlyRendered)
+	{
+		// Set to minimum lod to update gameplay bones.
+		SkelMesh->SetForcedLOD(SkelMesh->GetNumLODs());
+	}
+	else
+	{
+		// Reset update logic.
+		SkelMesh->SetForcedLOD(0);
+	}
+}
+
 void AAlsCharacter::RefreshMeshProperties() const
 {
 	const auto bStandalone{IsNetMode(NM_Standalone)};
@@ -351,7 +376,7 @@ void AAlsCharacter::RefreshMeshProperties() const
 
 	const auto TargetTickOption{
 		!bStandalone && bAuthority && bRemoteAutonomousProxy
-			? EVisibilityBasedAnimTickOption::AlwaysTickPose
+			? EVisibilityBasedAnimTickOption::AlwaysTickPoseAndRefreshBones
 			: EVisibilityBasedAnimTickOption::OnlyTickMontagesWhenNotRendered
 	};
 
@@ -359,6 +384,8 @@ void AAlsCharacter::RefreshMeshProperties() const
 
 	GetMesh()->VisibilityBasedAnimTickOption = FMath::Min(TargetTickOption, DefaultTickOption);
 
+	RefreshGameplayPoseNotRendered();
+	
 	const auto bMeshIsTicking{
 		GetMesh()->bRecentlyRendered || GetMesh()->VisibilityBasedAnimTickOption <= EVisibilityBasedAnimTickOption::AlwaysTickPose
 	};
