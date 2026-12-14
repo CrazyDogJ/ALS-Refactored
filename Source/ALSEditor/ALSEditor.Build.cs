@@ -28,7 +28,7 @@ public class ALSEditor : ModuleRules
 			]);
 
 			PrivateDependencyModuleNames.AddRange([
-				"BlueprintGraph", "PropertyEditor"
+				"BlueprintGraph", "PropertyEditor", "UnrealEd", "MessageLog", "GameplayTags"
 			]);
 		}
 	}

@@ -4,8 +4,9 @@
 
 #include "CoreMinimal.h"
 #include "AlsCharacterMovementComponent.h"
+#include "AlsBlueprintMoveNetwork.h"
+#include "AlsBlueprintMoveAnimationState.h"
 #include "Settings/AlsMovementSettings_Extend.h"
-#include "SwingRopeActor.h"
 #include "Utility/WaterInfoForSwim.h"
 #include "WaterBodyComponent.h"
 #include "Utility/CustomMovementMode.h"
@@ -23,8 +24,73 @@ class ALSEXTEND_API UAlsCharacterMovementComponent_Extend : public UAlsCharacter
 
 	friend AAlsCharacter_Extend;
 	friend class FAlsSavedMove_Extend;
+#if WITH_DEV_AUTOMATION_TESTS
+	friend class FAlsBlueprintMoveSimulationTest;
+	friend class FAlsMoveSchemaTest;
+#endif
+
+public:
+	/** Only these exact tags can select an ability. No class references are accepted from the network. */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "ALS|Blueprint Move")
+	TMap<FGameplayTag, TSubclassOf<UAlsBlueprintMoveAbility>> BlueprintMoveAbilities;
+
+	/** Set or refresh held input on the owning player. Success means queued, not approved. */
+	UFUNCTION(BlueprintCallable, Category = "ALS|Blueprint Move")
+	bool RequestBlueprintMove(const FAlsBlueprintMoveInput& Input);
+
+	/** Release held input. Bind to both Completed and Canceled. */
+	UFUNCTION(BlueprintCallable, Category = "ALS|Blueprint Move")
+	void StopBlueprintMove();
+
+	UFUNCTION(BlueprintPure, Category = "ALS|Blueprint Move")
+	bool IsBlueprintMoving() const { return MovementMode == MOVE_Custom && CustomMovementMode == CMOVE_Blueprint; }
+
+	UFUNCTION(BlueprintPure, Category = "ALS|Blueprint Move")
+	bool IsReplayingBlueprintMove() const { return GetCurrentReplayedSavedMove() != nullptr; }
+
+	virtual bool ShouldCorrectRotation() const override;
+	virtual void PhysicsRotation(float DeltaTime) override;
+
+	/** Game thread only. Animation instances copy this value before parallel evaluation. */
+	UFUNCTION(BlueprintPure, Category = "ALS|Blueprint Move")
+	FAlsBlueprintMoveAnimationState GetBlueprintMoveAnimationState() const;
+
+	/** Game thread only. Returns an empty struct for inactive moves and simulated proxies. */
+	UFUNCTION(BlueprintPure, Category = "ALS|Blueprint Move")
+	FInstancedStruct GetActivePredictionData() const;
+
+	/** For presentation. Simulated proxies never receive the raw input or hit. */
+	UPROPERTY(Replicated, Transient, BlueprintReadOnly, Category = "ALS|Blueprint Move")
+	FGameplayTag ActiveBlueprintMoveTag;
 
 private:
+	FAlsBlueprintMoveDataContainer BlueprintMoveDataContainer;
+
+	virtual void CallServerMovePacked(const FSavedMove_Character* NewMove, const FSavedMove_Character* PendingMove,
+	                                  const FSavedMove_Character* OldMove) override;
+
+	UPROPERTY(Replicated, Transient)
+	FAlsBlueprintMoveTarget VerifiedBlueprintTarget;
+
+	FAlsBlueprintMoveTarget LocalBlueprintTarget;
+
+	// Live controls are never overwritten by corrections. SimulationInput belongs to exactly one move.
+	UPROPERTY(Transient)
+	FAlsBlueprintMoveInput RequestedBlueprintInput;
+	UPROPERTY(Transient)
+	FAlsBlueprintMoveInput SimulationInput;
+
+	UPROPERTY(Transient)
+	TMap<FGameplayTag, TObjectPtr<UAlsBlueprintMoveAbility>> BlueprintMoveInstances;
+
+	UAlsBlueprintMoveAbility* ResolveBlueprintMove(const FGameplayTag& Tag);
+	void UpdateBlueprintMove();
+	void PhysBlueprintMove(float DeltaTime, int32 Iterations);
+	void LeaveBlueprintMove();
+
+	// Local physics result, recomputed on replay. No extra field in the movement RPC.
+	bool bBlueprintMoveOverridesRotation = false;
+
 	virtual void TickCharacterPose(float DeltaTime) override;
 	bool bPendingMontageFacingUpdate = false;
 
@@ -212,29 +278,6 @@ public:
 	UPROPERTY(BlueprintReadOnly, Category = "Character Movement: Climbing")
 	bool bCanClimbDownLedge = false;
 
-	//Swing start
-	UPROPERTY(BlueprintReadOnly, Replicated)
-	ASwingRopeActor* SwingActor = nullptr;
-
-	UPROPERTY(BlueprintReadOnly, Replicated)
-	float OnRopeDistance = 0.0f;
-
-	UPROPERTY(BlueprintReadWrite, Replicated, EditAnywhere)
-	float MoveUpDownSpeed = 50.0f;
-	
-	void EnterSwing(ASwingRopeActor* RopeActor);
-
-	void ExitSwing(bool bWantsToJump);
-	
-	void PhysSwing(float deltaTime, int32 Iterations);
-
-	UFUNCTION(BlueprintPure)
-	bool IsSwinging() const;
-
-	UFUNCTION(NetMulticast, Reliable)
-	void RemoveIgnoreSwingRope(AActor* RemoveActor);
-	//Swing end
-
 	UFUNCTION(BlueprintCallable)
 	void TryClimbDashing();
 	
@@ -316,7 +359,6 @@ public:
 	
 protected:
 	virtual void BeginPlay() override;
-	virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
 	
 	virtual void OnMovementModeChanged(EMovementMode PreviousMovementMode, uint8 PreviousCustomMode) override;
 
@@ -389,6 +431,7 @@ private:
 public:
 	enum CompressedFlags
 	{
+		FLAG_BlueprintMove = FSavedMove_Character::FLAG_Custom_0,
 		FLAG_Climb = 0x20,
 		FLAG_JumpOutWater = 0x40,
 		FLAG_Glide = 0x80,
@@ -397,6 +440,9 @@ public:
 	uint8 bSavedWantsToClimb : 1;
 	uint8 bSavedWantsToJumpOutOfWater : 1;
 	uint8 bSavedWantsToGlide : 1;
+
+	FAlsBlueprintMoveInput SavedBlueprintInput;
+	virtual bool IsImportantMove(const FSavedMovePtr& LastAckedMove) const override;
 
 	///@brief Resets all saved variables.
 	virtual void Clear() override;

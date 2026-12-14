@@ -77,6 +77,8 @@ void AAlsCharacter::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLif
 {
 	Super::GetLifetimeReplicatedProps(OutLifetimeProps);
 
+	DOREPLIFETIME_CONDITION(ThisClass, bUseReplicatedRotation, COND_SimulatedOnly);
+
 	FDoRepLifetimeParams Parameters;
 	Parameters.bIsPushBased = true;
 
@@ -204,9 +206,11 @@ void AAlsCharacter::PostNetReceiveLocationAndRotation()
 
 	const auto PreviousLocation{GetActorLocation()};
 
-	// Ignore server-replicated rotation on simulated proxies because ALS itself has full control over character rotation.
-
-	GetReplicatedMovement_Mutable().Rotation = GetActorRotation();
+	// ALS normally controls facing locally, except for modes with their own server-simulated rotation.
+	if (!bUseReplicatedRotation)
+	{
+		GetReplicatedMovement_Mutable().Rotation = GetActorRotation();
+	}
 
 	Super::PostNetReceiveLocationAndRotation();
 
@@ -234,21 +238,22 @@ void AAlsCharacter::OnRep_ReplicatedBasedMovement()
 
 	const auto PreviousLocation{GetActorLocation()};
 
-	// Ignore server-replicated rotation on simulated proxies because ALS itself has full control over character rotation.
-
-	if (ReplicatedBasedMovement.HasRelativeRotation())
+	if (!bUseReplicatedRotation)
 	{
-		FVector MovementBaseLocation;
-		FQuat MovementBaseRotation;
+		if (ReplicatedBasedMovement.HasRelativeRotation())
+		{
+			FVector MovementBaseLocation;
+			FQuat MovementBaseRotation;
 
-		MovementBaseUtility::GetMovementBaseTransform(&ReplicatedBasedMovement.MovementBaseInterfaceData, ReplicatedBasedMovement.BoneName,
-		                                              MovementBaseLocation, MovementBaseRotation);
+			MovementBaseUtility::GetMovementBaseTransform(&ReplicatedBasedMovement.MovementBaseInterfaceData, ReplicatedBasedMovement.BoneName,
+			                                              MovementBaseLocation, MovementBaseRotation);
 
-		ReplicatedBasedMovement.Rotation = (MovementBaseRotation.Inverse() * GetActorQuat()).Rotator();
-	}
-	else
-	{
-		ReplicatedBasedMovement.Rotation = GetActorRotation();
+			ReplicatedBasedMovement.Rotation = (MovementBaseRotation.Inverse() * GetActorQuat()).Rotator();
+		}
+		else
+		{
+			ReplicatedBasedMovement.Rotation = GetActorRotation();
+		}
 	}
 
 	Super::OnRep_ReplicatedBasedMovement();

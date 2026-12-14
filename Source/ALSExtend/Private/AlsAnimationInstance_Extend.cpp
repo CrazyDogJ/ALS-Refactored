@@ -133,8 +133,15 @@ float UAlsAnimationInstance_Extend::GetMorphTarget(FName MorphName) const
 	return -1;
 }
 
+void UAlsAnimationInstance_Extend::NativeUninitializeAnimation()
+{
+	BlueprintMoveState = FAlsBlueprintMoveAnimationState();
+	Super::NativeUninitializeAnimation();
+}
+
 void UAlsAnimationInstance_Extend::NativeInitializeAnimation()
 {
+	BlueprintMoveState = FAlsBlueprintMoveAnimationState();
 	Super::NativeInitializeAnimation();
 
 	for (const auto Tag : TagNames)
@@ -147,6 +154,7 @@ void UAlsAnimationInstance_Extend::NativeUpdateAnimation(float DeltaTime)
 {
 	// 修复：眨眼会读写 SkeletalMeshComponent 的 MorphTarget 容器，留在游戏线程执行。
 	Super::NativeUpdateAnimation(DeltaTime);
+	BlueprintMoveState = FAlsBlueprintMoveAnimationState::Capture(GetOwningActor());
 
 	UpdateBlink(DeltaTime);
 }

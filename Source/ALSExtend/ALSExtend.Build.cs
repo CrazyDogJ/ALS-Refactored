@@ -28,6 +28,8 @@ public class ALSExtend : ModuleRules
             new string[]
             {
                 "CoreUObject",
+                "NetCore",
+                "IrisCore", // NetToken round trips in movement automation tests
                 "Chaos",
                 "ChaosCore",
                 "RHI",

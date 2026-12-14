@@ -10,8 +10,15 @@ UAlsLinkedAnimationInstance_Extend::UAlsLinkedAnimationInstance_Extend()
 	bUseMainInstanceMontageEvaluationData = true;
 }
 
+void UAlsLinkedAnimationInstance_Extend::NativeUninitializeAnimation()
+{
+	BlueprintMoveState = FAlsBlueprintMoveAnimationState();
+	Super::NativeUninitializeAnimation();
+}
+
 void UAlsLinkedAnimationInstance_Extend::NativeInitializeAnimation()
 {
+	BlueprintMoveState = FAlsBlueprintMoveAnimationState();
 	ParentExtend = Cast<UAlsAnimationInstance_Extend>(GetSkelMeshComponent()->GetAnimInstance());
 	CharacterExtend = Cast<AAlsCharacter_Extend>(GetOwningActor());
 
@@ -35,6 +42,13 @@ void UAlsLinkedAnimationInstance_Extend::NativeInitializeAnimation()
 #endif
 
 	Super::NativeInitializeAnimation();
+}
+
+void UAlsLinkedAnimationInstance_Extend::NativeUpdateAnimation(float DeltaTime)
+{
+	Super::NativeUpdateAnimation(DeltaTime);
+	// Linked graphs may update before their parent. Capture independently while still on the game thread.
+	BlueprintMoveState = FAlsBlueprintMoveAnimationState::Capture(GetOwningActor());
 }
 
 void UAlsLinkedAnimationInstance_Extend::NativeBeginPlay()

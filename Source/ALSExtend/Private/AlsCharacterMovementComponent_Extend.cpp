@@ -9,7 +9,6 @@
 #include "DrawDebugHelpers.h"
 #include "Utility/CustomMovementMode.h"
 #include "WaterBodyActor.h"
-#include "WaterSplineComponent.h"
 #include "Animation/AnimInstance.h"
 #include "Animation/AnimMontage.h"
 #include "Components/CapsuleComponent.h"
@@ -550,6 +549,7 @@ UAlsCharacterMovementComponent_Extend::UAlsCharacterMovementComponent_Extend()
 	bWantsToClimb = false;
 	bWantsToGlide = false;
 
+	SetNetworkMoveDataContainer(BlueprintMoveDataContainer);
 	SetIsReplicatedByDefault(true);
 }
 
@@ -1304,58 +1304,6 @@ void UAlsCharacterMovementComponent_Extend::CheckClimbDownLedge(FVector& Forward
 	bInCanClimbDown = true;
 }
 
-void UAlsCharacterMovementComponent_Extend::EnterSwing(ASwingRopeActor* RopeActor)
-{
-	// 修复：绳索销毁、流送卸载或切换绳索时，不能保留旧的攀附登记。
-	if (!IsValid(RopeActor) || !IsValid(RopeActor->SplineComponent) || !HasValidData())
-	{
-		return;
-	}
-	
-	if (SwingActor && SwingActor != RopeActor) ExitSwing(false);
-	SwingActor = RopeActor;
-	OnRopeDistance = SwingActor->SplineComponent->GetDistanceAlongSplineAtLocation(UpdatedComponent->GetComponentLocation(), ESplineCoordinateSpace::World);
-	SwingActor->PlayersOnRope.AddUnique(GetCharacterOwner());
-	SwingActor->SetIgnore();
-	SetMovementMode(MOVE_Custom, ECustomMovementMode::CMOVE_RopeSwing);
-}
-
-void UAlsCharacterMovementComponent_Extend::ExitSwing(bool bWantsToJump)
-{
-	// 修复：先摘除当前指针，SetMovementMode 可同步回调 ExitSwing。
-	auto* PreviousRope = SwingActor;
-	SwingActor = nullptr;
-	OnRopeDistance = 0.0f;
-	if (IsValid(PreviousRope) && CharacterOwner)
-	{
-		PreviousRope->PlayersOnRope.Remove(CharacterOwner);
-		PreviousRope->SetIgnore();
-		CharacterOwner->MoveIgnoreActorRemove(PreviousRope);
-		if (CharacterOwner->HasAuthority()) RemoveIgnoreSwingRope(PreviousRope);
-	}
-	if (!HasValidData()) return;
-
-	if (IsSwinging())
-	{
-		FFindFloorResult FloorResult;
-		FindFloor(UpdatedComponent->GetComponentLocation(), FloorResult, false);
-		if (FloorResult.IsWalkableFloor())
-		{
-			SetMovementMode(MOVE_Walking);
-		}
-		else
-		{
-			SetMovementMode(MOVE_Falling);
-			if (bWantsToJump)
-			{
-				FVector HorizontalVelocity = FVector(1,1,0) * Acceleration.GetSafeNormal2D() * JumpZVelocity;
-				Velocity = FVector(HorizontalVelocity.X,HorizontalVelocity.Y,JumpZVelocity);
-			}
-		}
-	}
-
-}
-
 int32 GetNearestSplinePointIndex(const USplineComponent* Spline, float Distance)
 {
 	if (!Spline) return -1;
@@ -1382,55 +1330,6 @@ int32 GetNearestSplinePointIndex(const USplineComponent* Spline, float Distance)
 	}
 	
 	return ClosestIndex;
-}
-
-void UAlsCharacterMovementComponent_Extend::PhysSwing(float deltaTime, int32 Iterations)
-{
-	if (deltaTime < MIN_TICK_TIME)
-	{
-		return;
-	}
-
-	if (!IsValid(SwingActor) || !IsValid(SwingActor->SplineComponent) || SwingActor->SplineComponent->GetNumberOfSplinePoints() < 2)
-	{
-		ExitSwing(false);
-		return;
-	}
-
-	Velocity = FVector::Zero();
-	
-	int32 Index = SwingActor->SplineComponent->GetNumberOfSplinePoints() - 1;
-	float MaxDistance = SwingActor->SplineComponent->GetDistanceAlongSplineAtSplinePoint(Index);
-	OnRopeDistance = FMath::Clamp(OnRopeDistance - FMath::Sign(GetGravitySpaceZ(Acceleration)) * MoveUpDownSpeed * deltaTime, 0.0f, MaxDistance);
-	
-	int32 Key = GetNearestSplinePointIndex(SwingActor->SplineComponent, OnRopeDistance);
-	if (SwingActor->CapsuleComponents.IsValidIndex(Key) && IsValid(SwingActor->CapsuleComponents[Key]))
-	{
-		SwingActor->CapsuleComponents[Key]->AddForceAtLocation(GetGravityDirection() * 980.0f, UpdatedComponent->GetComponentLocation());
-		SwingActor->CapsuleComponents[Key]->AddForceAtLocation(Acceleration, UpdatedComponent->GetComponentLocation());
-		DrawDebugLine(GetWorld(), SwingActor->CapsuleComponents[Key]->GetComponentLocation(), SwingActor->CapsuleComponents[Key]->GetComponentLocation()+Acceleration, FColor::Red, false, 0, 0, 1);
-	}
-
-	FHitResult Hit(1.f);
-	Velocity = SwingActor->SplineComponent->GetLocationAtDistanceAlongSpline(OnRopeDistance, ESplineCoordinateSpace::World) - UpdatedComponent->GetComponentLocation();
-	SafeMoveUpdatedComponent(Velocity, UpdatedComponent->GetComponentRotation(), true, Hit);
-
-	if (Hit.Time < 1.f)
-	{
-		HandleImpact(Hit, deltaTime, Velocity);
-		SlideAlongSurface(Velocity, (1.f - Hit.Time), Hit.Normal, Hit, true);
-	}
-}
-
-bool UAlsCharacterMovementComponent_Extend::IsSwinging() const
-{
-	return MovementMode == MOVE_Custom && CustomMovementMode == CMOVE_RopeSwing;
-}
-
-void UAlsCharacterMovementComponent_Extend::RemoveIgnoreSwingRope_Implementation(AActor* RemoveActor)
-{
-	// 修复：RPC 到达时可能已经换绳，使用消息中指定的旧绳索。
-	if (CharacterOwner && RemoveActor) CharacterOwner->MoveIgnoreActorRemove(RemoveActor);
 }
 
 void UAlsCharacterMovementComponent_Extend::TryClimbDashing()
@@ -1788,34 +1687,27 @@ void UAlsCharacterMovementComponent_Extend::BeginPlay()
 	ClimbQueryParams.bTraceComplex = true;
 }
 
-void UAlsCharacterMovementComponent_Extend::EndPlay(const EEndPlayReason::Type EndPlayReason)
-{
-	// 修复：角色销毁或暂时卸载时也要从仍在场的绳索上注销。
-	if (IsValid(SwingActor) && CharacterOwner)
-	{
-		SwingActor->PlayersOnRope.Remove(CharacterOwner);
-		SwingActor->SetIgnore();
-		CharacterOwner->MoveIgnoreActorRemove(SwingActor);
-	}
-	SwingActor = nullptr;
-	Super::EndPlay(EndPlayReason);
-}
-
 void UAlsCharacterMovementComponent_Extend::OnMovementModeChanged(EMovementMode PreviousMovementMode, uint8 PreviousCustomMode)
 {
+	if (PreviousMovementMode == MOVE_Custom && PreviousCustomMode == CMOVE_Blueprint &&
+	    !IsBlueprintMoving() && CharacterOwner && CharacterOwner->GetLocalRole() != ROLE_SimulatedProxy)
+	{
+		ActiveBlueprintMoveTag = FGameplayTag();
+		VerifiedBlueprintTarget = FAlsBlueprintMoveTarget();
+		LocalBlueprintTarget = FAlsBlueprintMoveTarget();
+	}
 	const auto AlsCharExtend = Cast<AAlsCharacter_Extend>(CharacterOwner);
 	if (!AlsCharExtend || !HasValidData())
 	{
 		Super::OnMovementModeChanged(PreviousMovementMode, PreviousCustomMode);
+		if (!IsBlueprintMoving())
+		{
+			bBlueprintMoveOverridesRotation = false;
+		}
 		return;
 	}
 	if (PreviousMovementMode == MOVE_Custom && PreviousCustomMode == CMOVE_Slide) ExitSlide();
 	if (IsSliding()) EnterSlide();
-
-	if (PreviousMovementMode == MOVE_Custom && PreviousCustomMode == CMOVE_RopeSwing && !IsSwinging())
-	{
-		ExitSwing(false);
-	}
 
 	if (PreviousMovementMode == MOVE_Custom && PreviousCustomMode == CMOVE_Gliding && !IsGliding())
 	{
@@ -1897,7 +1789,12 @@ void UAlsCharacterMovementComponent_Extend::OnMovementModeChanged(EMovementMode 
 		UpdatedComponent->MoveComponent(FVector::Zero(), StandRotation, true);
 	}
 	
+	// The character reads the previous step's rotation ownership when deciding how to resume falling.
 	Super::OnMovementModeChanged(PreviousMovementMode, PreviousCustomMode);
+	if (!IsBlueprintMoving())
+	{
+		bBlueprintMoveOverridesRotation = false;
+	}
 }
 
 void UAlsCharacterMovementComponent_Extend::TickCharacterPose(float DeltaTime)
@@ -1919,10 +1816,6 @@ void UAlsCharacterMovementComponent_Extend::PhysCustom(float deltaTime, int32 It
 	{
 		PhysSliding(deltaTime, Iterations);
 	}
-	else if (CustomMovementMode == CMOVE_RopeSwing)
-	{
-		PhysSwing(deltaTime, Iterations);
-	}
 	else if (CustomMovementMode == CMOVE_Gliding)
 	{
 		PhysGliding(deltaTime, Iterations);	
@@ -1930,6 +1823,10 @@ void UAlsCharacterMovementComponent_Extend::PhysCustom(float deltaTime, int32 It
 	else if (CustomMovementMode == CMOVE_RootMotionBased)
 	{
 		PhysRootMotionBased(deltaTime);
+	}
+	else if (CustomMovementMode == CMOVE_Blueprint)
+	{
+		PhysBlueprintMove(deltaTime, Iterations);
 	}
 	else
 	{
@@ -2238,6 +2135,11 @@ void UAlsCharacterMovementComponent_Extend::UpdateCharacterStateBeforeMovement(f
 	}
 
 	Super::UpdateCharacterStateBeforeMovement(DeltaSeconds);
+
+	if (HasValidData() && CharacterOwner->GetLocalRole() != ROLE_SimulatedProxy)
+	{
+		UpdateBlueprintMove();
+	}
 }
 
 void UAlsCharacterMovementComponent_Extend::GetLifetimeReplicatedProps(
@@ -2249,9 +2151,8 @@ void UAlsCharacterMovementComponent_Extend::GetLifetimeReplicatedProps(
 	DOREPLIFETIME_CONDITION(UAlsCharacterMovementComponent_Extend, bWantsToClimb, COND_SkipOwner);
 	DOREPLIFETIME_CONDITION(UAlsCharacterMovementComponent_Extend, bWantsToGlide, COND_SkipOwner);
 	DOREPLIFETIME(UAlsCharacterMovementComponent_Extend, bIsClimbDashing);
-	DOREPLIFETIME(UAlsCharacterMovementComponent_Extend, SwingActor);
-	DOREPLIFETIME(UAlsCharacterMovementComponent_Extend, OnRopeDistance);
-	DOREPLIFETIME(UAlsCharacterMovementComponent_Extend, MoveUpDownSpeed);
+	DOREPLIFETIME_CONDITION(UAlsCharacterMovementComponent_Extend, ActiveBlueprintMoveTag, COND_SimulatedOnly);
+	DOREPLIFETIME_CONDITION(UAlsCharacterMovementComponent_Extend, VerifiedBlueprintTarget, COND_SimulatedOnly);
 }
 
 void UAlsCharacterMovementComponent_Extend::PhysicsVolumeChanged(APhysicsVolume* NewVolume)
@@ -2718,6 +2619,7 @@ void UAlsCharacterMovementComponent_Extend::ProcessLanded(const FHitResult& Hit,
 void FAlsSavedMove_Extend::Clear()
 {
 	FAlsSavedMove::Clear();
+	SavedBlueprintInput = FAlsBlueprintMoveInput();
 
 	//Clear variables back to their default values.
 	bSavedWantsToJumpOutOfWater = false;
@@ -2728,6 +2630,10 @@ void FAlsSavedMove_Extend::Clear()
 uint8 FAlsSavedMove_Extend::GetCompressedFlags() const
 {
 	uint8 Result = FAlsSavedMove::GetCompressedFlags();
+	if (SavedBlueprintInput.AbilityTag.IsValid())
+	{
+		Result |= FLAG_BlueprintMove;
+	}
 
 	if (bSavedWantsToJumpOutOfWater)
 	{
@@ -2750,6 +2656,12 @@ uint8 FAlsSavedMove_Extend::GetCompressedFlags() const
 bool FAlsSavedMove_Extend::CanCombineWith(const FSavedMovePtr& NewMove, ACharacter* Character, float MaxDelta) const
 {
 	const auto* NewMoveExtend = static_cast<FAlsSavedMove_Extend*>(NewMove.Get());
+
+	// An arbitrary Blueprint can be nonlinear in both time and input. Preserve each active physics step.
+	if (SavedBlueprintInput.AbilityTag.IsValid() || NewMoveExtend->SavedBlueprintInput.AbilityTag.IsValid())
+	{
+		return false;
+	}
 	
 	if (bSavedWantsToJumpOutOfWater != NewMoveExtend->bSavedWantsToJumpOutOfWater)
 	{
@@ -2781,6 +2693,8 @@ void FAlsSavedMove_Extend::SetMoveFor(ACharacter* Character, float InDeltaTime, 
 		bSavedWantsToJumpOutOfWater = CharMov->bWantsToJumpOutOfWater;
 		bSavedWantsToClimb = CharMov->bWantsToClimb;
 		bSavedWantsToGlide = CharMov->bWantsToGlide;
+		SavedBlueprintInput = CharMov->RequestedBlueprintInput;
+		CharMov->SimulationInput = SavedBlueprintInput;
 	}
 }
 
@@ -2796,6 +2710,7 @@ void FAlsSavedMove_Extend::PrepMoveFor(ACharacter* Character)
 			CharMov->bWantsToClimb = bSavedWantsToClimb;
 		}
 		CharMov->bWantsToGlide = bSavedWantsToGlide;
+		CharMov->SimulationInput = SavedBlueprintInput;
 	}
 }
 

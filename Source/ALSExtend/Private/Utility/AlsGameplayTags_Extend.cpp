@@ -9,6 +9,12 @@ namespace AlsLocomotionModeTags
 	UE_DEFINE_GAMEPLAY_TAG(RopeSwing, FName{TEXTVIEW("Als.LocomotionMode.RopeSwing")})
 	UE_DEFINE_GAMEPLAY_TAG(Gliding, FName{TEXTVIEW("Als.LocomotionMode.Gliding")})
 	UE_DEFINE_GAMEPLAY_TAG(RootMotionBased, FName{TEXTVIEW("Als.LocomotionMode.RootMotionBased")})
+	UE_DEFINE_GAMEPLAY_TAG(BlueprintMove, FName{TEXTVIEW("Als.LocomotionMode.BlueprintMove")})
+}
+
+namespace AlsBlueprintMoveTags
+{
+	UE_DEFINE_GAMEPLAY_TAG(Grapple, FName{TEXTVIEW("Als.BlueprintMove.Grapple")})
 }
 
 namespace AlsLocomotionActionTags

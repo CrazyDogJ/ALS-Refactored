@@ -4,6 +4,7 @@
 
 #include "CoreMinimal.h"
 #include "AlsAnimationInstance.h"
+#include "AlsBlueprintMoveAnimationState.h"
 #include "Settings/AlsMorphSettings.h"
 #include "Utility/BlinkMorphState.h"
 #include "AlsAnimationInstance_Extend.generated.h"
@@ -36,7 +37,36 @@ public:
 #pragma endregion
 
 #pragma region Functions
+private:
+	// Only written during the game-thread phase. Accessors do not resolve Parent or Character on workers.
+	FAlsBlueprintMoveAnimationState BlueprintMoveState;
+
 public:
+	UFUNCTION(BlueprintPure, Category = "ALS|Blueprint Move", meta = (BlueprintThreadSafe))
+	FAlsBlueprintMoveAnimationState GetBlueprintMoveState() const { return BlueprintMoveState; }
+
+	UFUNCTION(BlueprintPure, Category = "ALS|Blueprint Move", meta = (BlueprintThreadSafe))
+	bool IsBlueprintMoving() const { return BlueprintMoveState.bActive; }
+
+	UFUNCTION(BlueprintPure, Category = "ALS|Blueprint Move", meta = (BlueprintThreadSafe))
+	FGameplayTag GetActiveBlueprintMoveTag() const { return BlueprintMoveState.AbilityTag; }
+
+	UFUNCTION(BlueprintPure, Category = "ALS|Blueprint Move", meta = (BlueprintThreadSafe))
+	bool IsBlueprintMoveActive(FGameplayTag AbilityTag) const
+	{
+		return BlueprintMoveState.bActive && BlueprintMoveState.AbilityTag == AbilityTag;
+	}
+
+	UFUNCTION(BlueprintPure, Category = "ALS|Blueprint Move", meta = (BlueprintThreadSafe))
+	bool GetBlueprintMoveTarget(FVector& OutLocation, FVector& OutDirection, float& OutDistance) const
+	{
+		OutLocation = BlueprintMoveState.TargetLocation;
+		OutDirection = BlueprintMoveState.TargetDirection;
+		OutDistance = BlueprintMoveState.TargetDistance;
+		return BlueprintMoveState.bHasTarget;
+	}
+
+	virtual void NativeUninitializeAnimation() override;
 	virtual void NativeInitializeAnimation() override;
 	virtual void NativeUpdateAnimation(float DeltaTime) override;	
 	

@@ -13,6 +13,7 @@ enum ECustomMovementMode : uint8
 	CMOVE_RopeSwing		UMETA(DisplayName = "RopeSwing"),
 	CMOVE_Gliding		UMETA(DisplayName = "Gliding"),
 	CMOVE_RootMotionBased UMETA(DisplayName = "Root Motion Based"),
+	CMOVE_Blueprint     UMETA(DisplayName = "Blueprint Move"),
 	CMOVE_MAX			UMETA(Hidden),
 };
 

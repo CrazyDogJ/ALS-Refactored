@@ -18,7 +18,6 @@
 #include "Components/SkeletalMeshComponent.h"
 #include "Engine/SkeletalMesh.h"
 #include "Nodes/AlsAnimNode_SynchronousRigidBody.h"
-#include "Kismet/GameplayStatics.h"
 #include "Kismet/KismetMathLibrary.h"
 #include "Settings/AlsCharacterSettings.h"
 #include "UObject/UnrealType.h"
@@ -246,11 +245,21 @@ void AAlsCharacter_Extend::OnMovementModeChanged(EMovementMode PrevMovementMode,
 {
 	Super::OnMovementModeChanged(PrevMovementMode, PreviousCustomMode);
 
+	const bool bReleaseRotation = PrevMovementMode == MOVE_Custom && PreviousCustomMode == CMOVE_Blueprint &&
+	                              MovementComponent_Extend && MovementComponent_Extend->bBlueprintMoveOverridesRotation;
+	if (bReleaseRotation)
+	{
+		RefreshTargetYawAngleUsingActorRotation();
+	}
 	if (GetCharacterMovement()->MovementMode == MOVE_Falling)
 	{
-		LocomotionState.LastJumpYawAngle = bAttackComboOwnsMovement
+		LocomotionState.LastJumpYawAngle = (bAttackComboOwnsMovement || bReleaseRotation)
 			? UE_REAL_TO_FLOAT(GetActorRotation().Yaw)
 			: UE_REAL_TO_FLOAT(UAlsVector::DirectionToAngleXY(LocomotionState.Velocity));
+	}
+	if (MovementComponent_Extend && MovementComponent_Extend->IsBlueprintMoving())
+	{
+		SetLocomotionMode(AlsLocomotionModeTags::BlueprintMove);
 	}
 	if (GetCharacterMovement()->MovementMode == MOVE_Custom && GetCharacterMovement()->CustomMovementMode == ECustomMovementMode::CMOVE_Slide)
 	{
@@ -477,8 +486,30 @@ void AAlsCharacter_Extend::PostInitializeComponents()
 	if (MovementComponent_Extend) MovementComponent_Extend->SetMovementSettingsExtend(MovementSettings_Extend);
 }
 
+void AAlsCharacter_Extend::PreReplication(IRepChangedPropertyTracker& ChangedPropertyTracker)
+{
+	Super::PreReplication(ChangedPropertyTracker);
+	// The ability tag lives on a separate replicated component and may arrive after the actor transform.
+	bUseReplicatedRotation = MovementComponent_Extend && MovementComponent_Extend->IsBlueprintMoving() &&
+	                         MovementComponent_Extend->bBlueprintMoveOverridesRotation;
+}
+
 void AAlsCharacter_Extend::RefreshRotationMode()
 {
+	if (MovementComponent_Extend && MovementComponent_Extend->IsBlueprintMoving())
+	{
+		if (GetLocalRole() == ROLE_SimulatedProxy)
+		{
+			// Remember the last displayed step even when the next update clears the replicated flag.
+			MovementComponent_Extend->bBlueprintMoveOverridesRotation = bUseReplicatedRotation;
+		}
+		if (MovementComponent_Extend->bBlueprintMoveOverridesRotation)
+		{
+			RefreshTargetYawAngleUsingActorRotation();
+			return;
+		}
+	}
+
 	if (LocomotionMode == AlsLocomotionModeTags::FreeClimbing)
 	{
 		SetRotationMode(AlsRotationModeTags::ViewDirection);
@@ -1069,30 +1100,6 @@ void AAlsCharacter_Extend::SwimDown()
 	{
 		const FVector Direction{ GetGravityDirection() };
 		AddMovementInput(Direction, 1.0f);
-	}
-}
-
-void AAlsCharacter_Extend::TryStartSwing_Implementation()
-{
-	TArray<AActor*> Actors;
-	GetCapsuleComponent()->GetOverlappingActors(Actors, ASwingRopeActor::StaticClass());
-	float distance;
-	if (auto findActor = Cast<ASwingRopeActor>(UGameplayStatics::FindNearestActor(GetActorLocation(), Actors, distance)))
-	{
-		MovementComponent_Extend->EnterSwing(findActor);
-	}
-}
-
-void AAlsCharacter_Extend::ExitSwing_Implementation(bool bWantsToJump)
-{
-	MovementComponent_Extend->ExitSwing(bWantsToJump);
-}
-
-void AAlsCharacter_Extend::SwingMoveUpDown(float UpDown)
-{
-	if (GetCharacterMovement()->MovementMode == MOVE_Custom && GetCharacterMovement()->CustomMovementMode == CMOVE_RopeSwing)
-	{
-		AddMovementInput(FVector(0,0,UpDown), 1.0f);
 	}
 }
 

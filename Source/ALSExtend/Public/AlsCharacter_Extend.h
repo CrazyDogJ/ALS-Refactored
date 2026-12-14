@@ -41,6 +41,10 @@ class ALSEXTEND_API AAlsCharacter_Extend : public AAlsCharacter, public IAbility
 {
 	GENERATED_BODY()
 
+#if WITH_DEV_AUTOMATION_TESTS
+	friend class FAlsBlueprintMoveSimulationTest;
+#endif
+
 #pragma region Properties
 protected:
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Settings|Als Character")
@@ -127,6 +131,7 @@ protected:
 	virtual bool IsRagdollingAllowedToStop() const override;
 	virtual bool IsRollingAllowedToStart(const UAnimMontage* Montage) const override;
 	virtual void PostInitializeComponents() override;
+	virtual void PreReplication(IRepChangedPropertyTracker& ChangedPropertyTracker) override;
 	virtual void RefreshRotationMode() override;
 	virtual void AddMovementInput(FVector WorldDirection, float ScaleValue = 1.0f, bool bForce = false) override;
 	virtual void OnJumped_Implementation() override;
@@ -262,17 +267,6 @@ public:
 
 	UFUNCTION(Category = "Character Movement: Swimming", BlueprintCallable, DisplayName = "Swim Down or Fly Down")
 	void SwimDown();
-
-	//Swing start;
-	UFUNCTION(BlueprintCallable, Server, Reliable)
-	void TryStartSwing();
-
-	UFUNCTION(BlueprintCallable, Server, Reliable)
-	void ExitSwing(bool bWantsToJump);
-
-	UFUNCTION(BlueprintCallable)
-	void SwingMoveUpDown(float UpDown);
-	//Swing end;
 
 	/** You can call change no move action by logic, but not recommend to do it! */
 	UFUNCTION(BlueprintCallable)

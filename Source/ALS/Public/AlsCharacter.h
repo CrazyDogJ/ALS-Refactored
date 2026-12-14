@@ -143,6 +143,10 @@ protected:
 
 	virtual void CalcCamera(float DeltaTime, FMinimalViewInfo& ViewInfo) override;
 
+	/** Set by derived characters when server movement owns facing. Replicate with the actor transform, not a subobject. */
+	UPROPERTY(Transient, Replicated)
+	bool bUseReplicatedRotation = false;
+
 public:
 	virtual void PostNetReceiveLocationAndRotation() override;
 
