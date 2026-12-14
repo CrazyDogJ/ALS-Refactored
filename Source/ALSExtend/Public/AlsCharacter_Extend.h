@@ -144,6 +144,9 @@ protected:
 	void UpdateMeshRelativeLocation(float DefaultHalfHeight, bool bShouldMoveComp = false);
 
 private:
+	bool bAttackComboOwnsMovement = false;
+	void FinishAttackComboMovement();
+
 	int32 ClimbDownMontageInstanceId{INDEX_NONE};
 	TWeakObjectPtr<UPrimitiveComponent> ClimbDownBase;
 	FName ClimbDownBaseBone;

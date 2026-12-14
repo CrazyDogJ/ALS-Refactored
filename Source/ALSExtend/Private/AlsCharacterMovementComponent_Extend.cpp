@@ -11,6 +11,7 @@
 #include "WaterBodyActor.h"
 #include "WaterSplineComponent.h"
 #include "Animation/AnimInstance.h"
+#include "Animation/AnimMontage.h"
 #include "Components/CapsuleComponent.h"
 #include "Engine/Engine.h"
 #include "GameFramework/Character.h"
@@ -1170,6 +1171,12 @@ void UAlsCharacterMovementComponent_Extend::CancelClimbing()
 	}
 }
 
+bool UAlsCharacterMovementComponent_Extend::HasClimbDownLedgeAction() const
+{
+	const auto* Character = Cast<AAlsCharacter>(CharacterOwner);
+	return Character && Character->GetLocomotionAction() == AlsLocomotionActionTags::ClimbDownLedge;
+}
+
 void UAlsCharacterMovementComponent_Extend::CheckClimbDownLedge(FVector& Forward, FVector& Down, FRotator& FaceTo, bool& bInCanClimbDown) const
 {
 	bInCanClimbDown = false;
@@ -1814,20 +1821,20 @@ void UAlsCharacterMovementComponent_Extend::OnMovementModeChanged(EMovementMode 
 	{
 		bWantsToGlide = false;
 	}
-	const bool bWasClimbingDownLedge = PreviousMovementMode == MOVE_Custom && PreviousCustomMode == CMOVE_ClimbDownLedge;
-	if (bWasClimbingDownLedge)
+	const bool bWasRootMotionBased = PreviousMovementMode == MOVE_Custom && PreviousCustomMode == CMOVE_RootMotionBased;
+	if (bWasRootMotionBased)
 	{
 		bClimbDownClientWantsToClimb = false;
 	}
 	// The owner may have predicted FreeClimb by the time the server corrects it to Falling.
 	const bool bWasPredictedGrab = bClimbDownHandoffReady && PreviousMovementMode == MOVE_Custom && PreviousCustomMode == CMOVE_FreeClimb;
-	if ((bWasClimbingDownLedge || bWasPredictedGrab) && !IsClimbing() && !IsClimbingDownLedge() &&
-		CharacterOwner->GetLocalRole() > ROLE_SimulatedProxy)
+	if (((bWasRootMotionBased && HasClimbDownLedgeAction()) || bWasPredictedGrab) &&
+		!IsClimbing() && !IsRootMotionBased() && CharacterOwner->GetLocalRole() > ROLE_SimulatedProxy)
 	{
 		bRequireClimbApprovalAfterLedge = MovementMode == MOVE_Falling;
 		CancelClimbing();
 	}
-	if (MovementMode != MOVE_Falling && !IsClimbingDownLedge())
+	if (MovementMode != MOVE_Falling && !IsRootMotionBased())
 	{
 		bRequireClimbApprovalAfterLedge = false;
 		if (!IsClimbing())
@@ -1893,6 +1900,15 @@ void UAlsCharacterMovementComponent_Extend::OnMovementModeChanged(EMovementMode 
 	Super::OnMovementModeChanged(PreviousMovementMode, PreviousCustomMode);
 }
 
+void UAlsCharacterMovementComponent_Extend::TickCharacterPose(float DeltaTime)
+{
+	// A branching point can end the montage while Super extracts its final root motion.
+	const auto* Montage = CharacterOwner->GetRootMotionAnimMontageInstance();
+	const bool bExtractingMontage = Montage && !Montage->IsRootMotionDisabled();
+	Super::TickCharacterPose(DeltaTime);
+	bPendingMontageFacingUpdate |= bExtractingMontage && HasAnimRootMotion();
+}
+
 void UAlsCharacterMovementComponent_Extend::PhysCustom(float deltaTime, int32 Iterations)
 {
 	if (CustomMovementMode == CMOVE_FreeClimb)
@@ -1911,9 +1927,9 @@ void UAlsCharacterMovementComponent_Extend::PhysCustom(float deltaTime, int32 It
 	{
 		PhysGliding(deltaTime, Iterations);	
 	}
-	else if (CustomMovementMode == CMOVE_ClimbDownLedge)
+	else if (CustomMovementMode == CMOVE_RootMotionBased)
 	{
-		PhysClimbDownLedge(deltaTime);
+		PhysRootMotionBased(deltaTime);
 	}
 	else
 	{
@@ -1921,7 +1937,7 @@ void UAlsCharacterMovementComponent_Extend::PhysCustom(float deltaTime, int32 It
 	}
 }
 
-void UAlsCharacterMovementComponent_Extend::PhysClimbDownLedge(float DeltaTime)
+void UAlsCharacterMovementComponent_Extend::PhysRootMotionBased(float DeltaTime)
 {
 	if (DeltaTime < MIN_TICK_TIME)
 	{
@@ -2095,10 +2111,10 @@ void UAlsCharacterMovementComponent_Extend::UpdateFromCompressedFlags(uint8 Flag
 	bWantsToJumpOutOfWater = (Flags & FAlsSavedMove_Extend::FLAG_JumpOutWater) != 0;
 	bWantsToGlide = (Flags & FAlsSavedMove_Extend::FLAG_Glide) != 0;
 	const bool bMoveWantsToClimb = (Flags & FAlsSavedMove_Extend::FLAG_Climb) != 0;
-	if (IsClimbingDownLedge())
+	if (IsRootMotionBased())
 	{
 		// Only EnterClimbing() from the local ability/Blueprint may accept the grab.
-		if (CharacterOwner->HasAuthority())
+		if (CharacterOwner->HasAuthority() && HasClimbDownLedgeAction())
 		{
 			bClimbDownClientWantsToClimb = bMoveWantsToClimb;
 		}
@@ -2110,12 +2126,12 @@ void UAlsCharacterMovementComponent_Extend::UpdateFromCompressedFlags(uint8 Flag
 
 	// A move recorded during the montage can arrive after the wall check chose climbing or falling.
 	const auto* MoveData = GetCurrentNetworkMoveData();
-	if (MoveData && bWantsToClimb != IsClimbing())
+	if (MoveData && (bClimbDownHandoffReady || bRequireClimbApprovalAfterLedge) && bWantsToClimb != IsClimbing())
 	{
 		TEnumAsByte<EMovementMode> Mode, GroundMode;
 		uint8 CustomMode;
 		UnpackNetworkMovementMode(MoveData->MovementMode, Mode, CustomMode, GroundMode);
-		if (Mode == MOVE_Custom && CustomMode == CMOVE_ClimbDownLedge)
+		if (Mode == MOVE_Custom && CustomMode == CMOVE_RootMotionBased)
 		{
 			bWantsToClimb = IsClimbing();
 		}
@@ -2124,15 +2140,15 @@ void UAlsCharacterMovementComponent_Extend::UpdateFromCompressedFlags(uint8 Flag
 
 void UAlsCharacterMovementComponent_Extend::UpdateCharacterStateBeforeMovement(float DeltaSeconds)
 {
-	const bool bClimbingDownLedge = IsClimbingDownLedge();
-	if (bClimbingDownLedge && !(bClimbDownHandoffReady && bWantsToClimb))
+	const bool bRootMotionBased = IsRootMotionBased();
+	if (bRootMotionBased && (!(HasClimbDownLedgeAction() && bClimbDownHandoffReady && bWantsToClimb)))
 	{
 		Super::UpdateCharacterStateBeforeMovement(DeltaSeconds);
 		return;
 	}
 
 	// Only that agent can swim should check.
-	if (!bClimbingDownLedge && CanEverSwim())
+	if (!bRootMotionBased && CanEverSwim())
 	{
 		// Update water
 		UpdateWaterInfoForSwim();
@@ -2164,7 +2180,7 @@ void UAlsCharacterMovementComponent_Extend::UpdateCharacterStateBeforeMovement(f
 	}
 
 	// Enter glide.
-	if (!bClimbingDownLedge && bWantsToGlide && CharacterOwner->GetLocalRole() != ROLE_SimulatedProxy)
+	if (!bRootMotionBased && bWantsToGlide && CharacterOwner->GetLocalRole() != ROLE_SimulatedProxy)
 	{
 		SetMovementMode(MOVE_Custom, CMOVE_Gliding);
 	}
@@ -2775,7 +2791,7 @@ void FAlsSavedMove_Extend::PrepMoveFor(ACharacter* Character)
 	if (UAlsCharacterMovementComponent_Extend* CharMov = Cast<UAlsCharacterMovementComponent_Extend>(Character->GetCharacterMovement()))
 	{
 		CharMov->bWantsToJumpOutOfWater = bSavedWantsToJumpOutOfWater;
-		if (!CharMov->IsClimbingDownLedge() && !CharMov->bRequireClimbApprovalAfterLedge)
+		if (!CharMov->IsRootMotionBased() && !CharMov->bRequireClimbApprovalAfterLedge)
 		{
 			CharMov->bWantsToClimb = bSavedWantsToClimb;
 		}

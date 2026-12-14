@@ -12,7 +12,7 @@ enum ECustomMovementMode : uint8
 	CMOVE_FreeClimb		UMETA(DisplayName = "FreeClimb"),
 	CMOVE_RopeSwing		UMETA(DisplayName = "RopeSwing"),
 	CMOVE_Gliding		UMETA(DisplayName = "Gliding"),
-	CMOVE_ClimbDownLedge UMETA(DisplayName = "Climb Down Ledge"),
+	CMOVE_RootMotionBased UMETA(DisplayName = "Root Motion Based"),
 	CMOVE_MAX			UMETA(Hidden),
 };
 

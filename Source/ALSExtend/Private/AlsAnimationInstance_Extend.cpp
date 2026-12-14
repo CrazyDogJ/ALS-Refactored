@@ -99,7 +99,7 @@ bool UAlsAnimationInstance_Extend::ShouldBlockBlink() const
 		//Block auto blink if it has eyes morph;
 		for (auto EyeMorphName : MorphSettings->EyesMorphArray)
 		{
-			if (GetMorphTarget(EyeMorphName) > 0.0f)
+			if (GetMorphTarget(EyeMorphName) > 0.0f || GetCurveValue(EyeMorphName) > 0.0f)
 			{
 				return true;
 			}

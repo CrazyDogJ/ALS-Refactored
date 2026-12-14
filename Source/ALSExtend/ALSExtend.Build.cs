@@ -20,6 +20,7 @@ public class ALSExtend : ModuleRules
                 "RigVM",
                 "ControlRig",
                 "PhysicsCore",
+                "AnimGraphRuntime",
             }
         );
 
@@ -27,6 +28,8 @@ public class ALSExtend : ModuleRules
             new string[]
             {
                 "CoreUObject",
+                "Chaos",
+                "ChaosCore",
                 "RHI",
                 "Engine",
                 "Slate",

@@ -18,7 +18,7 @@ public class ALSEditor : ModuleRules
 		CppCompileWarningSettings.NonInlinedGenCppWarningLevel = WarningLevel.Warning;
 
 		PublicDependencyModuleNames.AddRange([
-			"Core", "CoreUObject", "Engine", "AnimGraphRuntime", "AnimationModifiers", "AnimationBlueprintLibrary", "ALS", "SkeletalMeshEditor"
+			"Core", "CoreUObject", "Engine", "AnimGraphRuntime", "AnimationModifiers", "AnimationBlueprintLibrary", "ALS", "ALSExtend", "SkeletalMeshEditor"
 		]);
 
 		if (Target.bBuildEditor)
@@ -28,7 +28,7 @@ public class ALSEditor : ModuleRules
 			]);
 
 			PrivateDependencyModuleNames.AddRange([
-				"BlueprintGraph"
+				"BlueprintGraph", "PropertyEditor"
 			]);
 		}
 	}
