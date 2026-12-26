@@ -1,9 +1,55 @@
 #include "Nodes/AlsAnimNode_CurvesBlend.h"
 
 #include "Animation/AnimTrace.h"
+#include "Utility/AlsConstants.h"
 #include "Utility/AlsEnumUtility.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(AlsAnimNode_CurvesBlend)
+
+// CD_Changed : Clamp curves with "Layer******" alpha to 0~1.
+static TSet<FName> ClampedCurveSet = 
+{
+	UAlsConstants::LayerHeadCurveName(),
+	UAlsConstants::LayerHeadAdditiveCurveName(),
+	UAlsConstants::LayerHeadSlotCurveName(),
+	UAlsConstants::LayerArmLeftCurveName(),
+	UAlsConstants::LayerArmLeftAdditiveCurveName(),
+	UAlsConstants::LayerArmLeftLocalSpaceCurveName(),
+	UAlsConstants::LayerArmLeftSlotCurveName(),
+	UAlsConstants::LayerArmRightCurveName(),
+	UAlsConstants::LayerArmRightAdditiveCurveName(),
+	UAlsConstants::LayerArmRightLocalSpaceCurveName(),
+	UAlsConstants::LayerArmRightSlotCurveName(),
+	UAlsConstants::LayerHandLeftCurveName(),
+	UAlsConstants::LayerHandRightCurveName(),
+	UAlsConstants::LayerSpineCurveName(),
+	UAlsConstants::LayerSpineAdditiveCurveName(),
+	UAlsConstants::LayerSpineSlotCurveName(),
+	UAlsConstants::LayerPelvisCurveName(),
+	UAlsConstants::LayerPelvisSlotCurveName(),
+	UAlsConstants::LayerLegsCurveName(),
+	UAlsConstants::LayerLegsSlotCurveName()
+};
+
+static FVector2D ClampRange = FVector2D(0.0f, 1.0f);
+
+void FAlsAnimNode_CurvesBlend::AccumulateWithClamp(FBlendedCurve& InCurve, const FBlendedCurve& AdditiveCurve,
+	float BlendWeight) const
+{
+	UE::Anim::FNamedValueArrayUtils::Union(InCurve, AdditiveCurve,
+	[this, Weight = BlendWeight](UE::Anim::FCurveElement& InOutResult,
+								 const UE::Anim::FCurveElement& InElement,
+								 UE::Anim::ENamedValueUnionFlags InFlags)
+	{
+		InOutResult.Value += InElement.Value * Weight;
+		InOutResult.Flags |= InElement.Flags;
+ 
+		if (ClampedCurveSet.Contains(InOutResult.Name))
+		{
+			InOutResult.Value = FMath::Clamp(InOutResult.Value, ClampRange.X, ClampRange.Y);
+		}
+	});
+}
 
 void FAlsAnimNode_CurvesBlend::Initialize_AnyThread(const FAnimationInitializeContext& Context)
 {
@@ -64,7 +110,8 @@ void FAlsAnimNode_CurvesBlend::Evaluate_AnyThread(FPoseContext& Output)
 	switch (BlendMode)
 	{
 		case EAlsCurvesBlendMode::Accumulate:
-			Output.Curve.Accumulate(CurvesPoseContext.Curve, BlendAmount);
+			// CD_Changed : Clamp curves with "Layer******" alpha to 0~1.
+			AccumulateWithClamp(Output.Curve, CurvesPoseContext.Curve, BlendAmount);
 			break;
 
 		case EAlsCurvesBlendMode::Lerp:

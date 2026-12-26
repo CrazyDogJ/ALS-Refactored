@@ -154,6 +154,11 @@ public:
 	virtual float GetMaxAcceleration() const override;
 
 protected:
+	FQuat GetUprightRotation(const FQuat& Rotation) const;
+
+	virtual bool MoveUpdatedComponentImpl(const FVector& Delta, const FQuat& NewRotation, bool bSweep,
+	                                      FHitResult* OutHit, ETeleportType Teleport) override;
+
 	virtual void ControlledCharacterMove(const FVector& InputVector, float DeltaTime) override;
 
 public:

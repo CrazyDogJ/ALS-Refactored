@@ -36,8 +36,6 @@ struct ALSEXTEND_API FAlsAnimNode_SynchronousRigidBody : public FAnimNode_RigidB
 	virtual void UpdateInternal(const FAnimationUpdateContext& Context) override;
 
 private:
-	void ConfigureSimulation();
-
 	// Only the owning simulation may delete its actor handles. Never serialize or copy handles between instances.
 	TUniquePtr<FAlsRigidBodyWorld> CollisionWorld;
 };

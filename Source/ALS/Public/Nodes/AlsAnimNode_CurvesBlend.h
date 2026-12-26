@@ -42,6 +42,8 @@ protected:
 
 	UPROPERTY(EditAnywhere, Category = "Settings")
 	EAlsCurvesBlendMode BlendMode{EAlsCurvesBlendMode::Accumulate};
+	
+	void AccumulateWithClamp(FBlendedCurve& InCurve, const FBlendedCurve& AdditiveCurve, float Weight) const;
 
 public:
 	virtual void Initialize_AnyThread(const FAnimationInitializeContext& Context) override;

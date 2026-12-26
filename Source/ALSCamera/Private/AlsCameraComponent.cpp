@@ -205,40 +205,6 @@ void UAlsCameraComponent::TickCamera(const float DeltaTime, bool bAllowLag)
 	const auto bDisplayDebugCameraShapes{false};
 #endif
 
-	// Refresh movement base.
-	
-	const auto& BasedMovement{Character->GetBasedMovement()};
-	const auto bMovementBaseHasRelativeRotation{Character->GetCharacterMovement()->bIgnoreBaseRotation ? BasedMovement.HasRelativeRotation() : false};
-
-	auto MovementBaseLocation{FVector::ZeroVector};
-	auto MovementBaseRotation{FQuat::Identity};
-
-	if (bMovementBaseHasRelativeRotation)
-	{
-		MovementBaseUtility::GetMovementBaseTransform(&BasedMovement.MovementBaseInterfaceData, BasedMovement.BoneName,
-		                                              MovementBaseLocation, MovementBaseRotation);
-	}
-
-	if (BasedMovement.MovementBaseInterfaceData != MovementBaseInterfaceData ||
-	    BasedMovement.BoneName != MovementBaseBoneName)
-	{
-		MovementBaseInterfaceData = BasedMovement.MovementBaseInterfaceData;
-		MovementBaseBoneName = BasedMovement.BoneName;
-
-		if (bMovementBaseHasRelativeRotation)
-		{
-			const auto MovementBaseRotationInverse{MovementBaseRotation.Inverse()};
-
-			PivotLagLocationMovementBaseSpace = MovementBaseRotationInverse.RotateVector(PivotLagLocation - MovementBaseLocation);
-			CameraRotationMovementBaseSpace = MovementBaseRotationInverse * CameraRotation.Quaternion();
-		}
-		else
-		{
-			PivotLagLocationMovementBaseSpace = FVector::ZeroVector;
-			CameraRotationMovementBaseSpace = FQuat::Identity;
-		}
-	}
-
 	const auto FirstPersonOverride{
 		UAlsMath::Clamp01(GetAnimInstance()->GetCurveValue(UAlsCameraConstants::FirstPersonOverrideCurveName()))
 	};
@@ -261,72 +227,69 @@ void UAlsCameraComponent::TickCamera(const float DeltaTime, bool bAllowLag)
 	
 	const auto CameraTargetRotation{Character->GetViewRotation()};
 
-	const auto PreviousPivotTargetLocation{PivotTargetLocation};
+	// Carry both previous pivots with the base before testing for teleports or applying lag.
+	// A character can follow a moving base even when its view rotation is absolute.
+	const auto& BasedMovement{Character->GetBasedMovement()};
+	FVector MovementBaseLocation;
+	FQuat MovementBaseRotation;
+	const auto bHasRelativeLocation{
+		BasedMovement.HasRelativeLocation() &&
+		MovementBaseUtility::GetMovementBaseTransform(&BasedMovement.MovementBaseInterfaceData, BasedMovement.BoneName,
+		                                              MovementBaseLocation, MovementBaseRotation)
+	};
+
+	auto PreviousPivotTargetLocation{PivotTargetLocation};
+	if (bHasRelativeLocation && BasedMovement.MovementBaseInterfaceData == MovementBaseInterfaceData &&
+	    BasedMovement.BoneName == MovementBaseBoneName)
+	{
+		PreviousPivotTargetLocation = MovementBaseLocation + MovementBaseRotation.RotateVector(PivotTargetLocationMovementBaseSpace);
+		PivotLagLocation = MovementBaseLocation + MovementBaseRotation.RotateVector(PivotLagLocationMovementBaseSpace);
+
+		if (BasedMovement.bRelativeRotation && Character->GetCharacterMovement()->bIgnoreBaseRotation)
+		{
+			CameraRotation = (MovementBaseRotation * CameraRotationMovementBaseSpace).Rotator();
+		}
+	}
 
 	PivotTargetLocation = GetThirdPersonPivotLocation();
 
-	if (FAnimWeight::IsFullWeight(FirstPersonOverride))
+	const auto bFirstPerson{FAnimWeight::IsFullWeight(FirstPersonOverride)};
+	bAllowLag &= !bFirstPerson && (Settings->TeleportDistanceThreshold <= 0.0f ||
+		FVector::DistSquared(PreviousPivotTargetLocation, PivotTargetLocation) <= FMath::Square(Settings->TeleportDistanceThreshold));
+
+	CameraRotation = CalculateCameraRotation(CameraTargetRotation, DeltaTime, bAllowLag);
+	const FQuat CameraYawRotation{FVector::UpVector, FMath::DegreesToRadians(CameraRotation.Yaw)};
+	PivotLagLocation = CalculatePivotLagLocation(CameraYawRotation, DeltaTime, bAllowLag);
+
+	// Keep the cache current in first person too, so blending back never restores an old pivot.
+	if (bHasRelativeLocation)
 	{
-		// Skip other calculations if the character is fully in first-person mode.
+		MovementBaseInterfaceData = BasedMovement.MovementBaseInterfaceData;
+		MovementBaseBoneName = BasedMovement.BoneName;
+		PivotTargetLocationMovementBaseSpace = MovementBaseRotation.UnrotateVector(PivotTargetLocation - MovementBaseLocation);
+		PivotLagLocationMovementBaseSpace = MovementBaseRotation.UnrotateVector(PivotLagLocation - MovementBaseLocation);
+		CameraRotationMovementBaseSpace = MovementBaseRotation.Inverse() * CameraRotation.Quaternion();
+	}
+	else
+	{
+		MovementBaseInterfaceData.Clear();
+		MovementBaseBoneName = NAME_None;
+	}
 
-		PivotLagLocation = PivotTargetLocation;
+	if (bFirstPerson)
+	{
 		PivotLocation = PivotTargetLocation;
-
 		CameraLocation = GetFirstPersonCameraLocation();
-		CameraRotation = CameraTargetRotation;
-
 		CameraFieldOfView = bOverrideFieldOfView ? FieldOfViewOverride : Settings->FirstPerson.FieldOfView;
 		CameraOrthoNearClipPlane = Settings->FirstPerson.CameraOrthoNearClipPlane;
 		return;
 	}
 
-	// Force disable camera lag if the character was teleported.
-
-	bAllowLag &= Settings->TeleportDistanceThreshold <= 0.0f ||
-		FVector::DistSquared(PreviousPivotTargetLocation, PivotTargetLocation) <= FMath::Square(Settings->TeleportDistanceThreshold);
-
-	// Calculate camera rotation.
-
-	if (bMovementBaseHasRelativeRotation)
-	{
-		CameraRotation = (MovementBaseRotation * CameraRotationMovementBaseSpace).Rotator();
-
-		CameraRotation = CalculateCameraRotation(CameraTargetRotation, DeltaTime, bAllowLag);
-
-		CameraRotationMovementBaseSpace = MovementBaseRotation.Inverse() * CameraRotation.Quaternion();
-	}
-	else
-	{
-		CameraRotation = CalculateCameraRotation(CameraTargetRotation, DeltaTime, bAllowLag);
-	}
-
-	const FQuat CameraYawRotation{FVector::UpVector, FMath::DegreesToRadians(CameraRotation.Yaw)};
-
 #if ENABLE_DRAW_DEBUG
 	if (bDisplayDebugCameraShapes)
 	{
 		UAlsDebugUtility::DrawSphereAlternative(GetWorld(), PivotTargetLocation, CameraYawRotation.Rotator(), 16.0f, FLinearColor::Green);
-	}
-#endif
 
-	// Calculate pivot lag location. Get the pivot target location and interpolate using axis-independent lag for maximum control.
-
-	if (bMovementBaseHasRelativeRotation)
-	{
-		PivotLagLocation = MovementBaseLocation + MovementBaseRotation.RotateVector(PivotLagLocationMovementBaseSpace);
-
-		PivotLagLocation = CalculatePivotLagLocation(CameraYawRotation, DeltaTime, bAllowLag);
-
-		PivotLagLocationMovementBaseSpace = MovementBaseRotation.UnrotateVector(PivotLagLocation - MovementBaseLocation);
-	}
-	else
-	{
-		PivotLagLocation = CalculatePivotLagLocation(CameraYawRotation, DeltaTime, bAllowLag);
-	}
-
-#if ENABLE_DRAW_DEBUG
-	if (bDisplayDebugCameraShapes)
-	{
 		DrawDebugLine(GetWorld(), PivotLagLocation, PivotTargetLocation,
 		              FLinearColor{1.0f, 0.5f, 0.0f}.ToFColor(true),
 		              false, 0.0f, 0, UAlsDebugUtility::DrawLineThickness);

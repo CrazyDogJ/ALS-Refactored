@@ -406,8 +406,7 @@ void AAlsCharacter_Extend::NotifyLocomotionActionChanged(const FGameplayTag Prev
 		ClimbDownMontageInstanceId = INDEX_NONE;
 		ClimbDownBase.Reset();
 		MovementComponent_Extend->bClimbDownHandoffReady = false;
-		MovementComponent_Extend->CancelClimbing();
-		MovementComponent_Extend->SetMovementMode(MOVE_Falling);
+		MovementComponent_Extend->StopClimbing(0.0f, 0, SCT_Normal);
 	}
 
 	SetGameplayTagInASC(LocomotionAction, false, AlsLocomotionActionTags::LocomotionActionParent);
@@ -652,7 +651,7 @@ void AAlsCharacter_Extend::RefreshClimbDownLedge()
 	else if (bResolveMovement && LocomotionAction == AlsLocomotionActionTags::ClimbDownLedge &&
 		!(MovementComponent_Extend->bClimbDownHandoffReady && MovementComponent_Extend->bWantsToClimb))
 	{
-		MovementComponent_Extend->SetMovementMode(MOVE_Falling);
+		MovementComponent_Extend->StopClimbing(0.0f, 0, SCT_Normal);
 	}
 }
 
@@ -1628,7 +1627,8 @@ void AAlsCharacter_Extend::Landed(const FHitResult& Hit)
 		return;
 	}
 	const auto DamageVelocityThreshold = SettingsExtend->LandDamageSettings.LandDamageVelocityThreshold;
-	const auto RawDamage = (GetVelocity().Length() - DamageVelocityThreshold) * LandDamageScale;
+	// CD_Changed : Fall damage use Z axis velocity to calculate damage.
+	const auto RawDamage = (GetVelocity().Z - DamageVelocityThreshold) * LandDamageScale;
 	const float Damage = FMath::Floor(FMath::Max(RawDamage, 0.0f));
 
 	if (Damage <= 0.0f)

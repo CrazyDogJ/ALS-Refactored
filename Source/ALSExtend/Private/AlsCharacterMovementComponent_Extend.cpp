@@ -1017,7 +1017,12 @@ void UAlsCharacterMovementComponent_Extend::StopClimbing(float deltaTime, int32 
 	else
 	{
 		SetMovementMode(MOVE_Falling);
-		StartNewPhysics(deltaTime, Iterations);
+
+		// Ledge actions can end outside PhysClimbing, with no simulation time left to consume.
+		if (deltaTime >= MIN_TICK_TIME)
+		{
+			StartNewPhysics(deltaTime, Iterations);
+		}
 	}
 }
 
@@ -1784,9 +1789,12 @@ void UAlsCharacterMovementComponent_Extend::OnMovementModeChanged(EMovementMode 
 	if (PreviousMovementMode == MOVE_Custom && PreviousCustomMode == CMOVE_FreeClimb)
 	{
 		StopClimbDashing();
-		
-		const FRotator StandRotation = FRotator(0, UpdatedComponent->GetComponentRotation().Yaw, 0);
-		UpdatedComponent->MoveComponent(FVector::Zero(), StandRotation, true);
+
+		// Preserve the upright start of a mantle or swim. Super handles grounded and falling modes.
+		if (HasValidData() && !ShouldRemainVertical())
+		{
+			MoveUpdatedComponent(FVector::ZeroVector, GetUprightRotation(UpdatedComponent->GetComponentQuat()), false);
+		}
 	}
 	
 	// The character reads the previous step's rotation ownership when deciding how to resume falling.

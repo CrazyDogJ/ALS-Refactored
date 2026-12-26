@@ -40,6 +40,10 @@ struct FAlsRigidBodyWorld
 	TMap<FShapeKey, FCollider> Colliders;
 	TArray<ImmediatePhysics::FActorHandle*> Retired;
 
+	// Game-thread scratch storage. Reuse allocations across both queries and subsequent frames.
+	TArray<FOverlapResult> Hits;
+	TSet<FBodyKey> Visited;
+
 	void Retire(FCollider& Collider)
 	{
 		if (Collider.Actor)
@@ -141,13 +145,11 @@ struct FAlsRigidBodyWorld
 			Params.MobilityType = EQueryMobilityType::Static;
 		}
 
-		TSet<FBodyKey> Visited;
 		int32 Remaining = FMath::Max(1, Node.MaxWorldShapes);
 		// Query complex geometry first. A second pass also finds simple-only volumes and primitives.
 		for (int32 Pass = 0; Pass < (Node.bPreferComplexCollision ? 2 : 1) && Remaining > 0; ++Pass)
 		{
 			Params.bTraceComplex = Node.bPreferComplexCollision && Pass == 0;
-			TArray<FOverlapResult> Hits;
 			World->OverlapMultiByChannel(Hits, Bounds.Origin, FQuat::Identity, Node.OverlapChannel, Volume, Params);
 			for (const FOverlapResult& Hit : Hits)
 			{
@@ -181,7 +183,9 @@ struct FAlsRigidBodyWorld
 					}
 				}
 			}
+			Hits.Reset();
 		}
+		Visited.Reset();
 	}
 
 	void EndGather()
@@ -250,23 +254,19 @@ struct FAlsRigidBodyWorld
 
 FAlsAnimNode_SynchronousRigidBody::FAlsAnimNode_SynchronousRigidBody()
 {
-	ConfigureSimulation();
+	SimulationSpace = ESimulationSpace::WorldSpace;
+	SimulationTiming = ESimulationTiming::Deferred;
 	bEnableWorldGeometry = true;
 	OverlapChannel = ECC_PhysicsBody;
 }
 
 FAlsAnimNode_SynchronousRigidBody::~FAlsAnimNode_SynchronousRigidBody() = default;
 
-void FAlsAnimNode_SynchronousRigidBody::ConfigureSimulation()
-{
-	SimulationSpace = ESimulationSpace::WorldSpace;
-	SimulationTiming = ESimulationTiming::Synchronous;
-}
-
 void FAlsAnimNode_SynchronousRigidBody::OnInitializeAnimInstance(const FAnimInstanceProxy* InProxy, const UAnimInstance* InAnimInstance)
 {
 	CollisionWorld.Reset();
-	ConfigureSimulation();
+	// The one-way colliders use world transforms. Leave the timing chosen on the graph node intact.
+	SimulationSpace = ESimulationSpace::WorldSpace;
 	Super::OnInitializeAnimInstance(InProxy, InAnimInstance);
 }
 
@@ -279,13 +279,11 @@ void FAlsAnimNode_SynchronousRigidBody::Initialize_AnyThread(const FAnimationIni
 		CollisionWorld.Reset();
 	}
 #endif
-	ConfigureSimulation();
 	Super::Initialize_AnyThread(Context);
 }
 
 void FAlsAnimNode_SynchronousRigidBody::PreUpdate(const UAnimInstance* InAnimInstance)
 {
-	ConfigureSimulation();
 	const auto* PreviousAsset = GetPhysicsAsset();
 	const auto* PreviousSimulation = GetSimulation();
 	// Keep the stock gravity, fields, asset switching and pose updates, but replace its collider collection.
@@ -316,7 +314,8 @@ void FAlsAnimNode_SynchronousRigidBody::PreUpdate(const UAnimInstance* InAnimIns
 
 void FAlsAnimNode_SynchronousRigidBody::UpdateInternal(const FAnimationUpdateContext& Context)
 {
-	ConfigureSimulation();
+	// The base update joins the previous deferred step before we touch any solver handles.
+	// PreUpdate only staged new geometry, transforms and removals, even for moving platforms.
 	Super::UpdateInternal(Context);
 	if (CollisionWorld && GetSimulation())
 	{

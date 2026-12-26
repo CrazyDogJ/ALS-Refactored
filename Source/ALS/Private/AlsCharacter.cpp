@@ -352,7 +352,7 @@ void AAlsCharacter::RefreshGameplayPoseNotRendered() const
 		return;
 	}
 	
-	if (!SkelMesh->bRecentlyRendered)
+	if (!SkelMesh->WasRecentlyRendered())
 	{
 		// Set to minimum lod to update gameplay bones.
 		SkelMesh->SetForcedLOD(SkelMesh->GetNumLODs());
@@ -1477,7 +1477,10 @@ void AAlsCharacter::RefreshLocomotionEarly()
 			LocomotionState.SmoothTargetYawAngle + MovementBase.DeltaRotation.Yaw));
 
 		auto NewRotation{GetActorRotation()};
-		NewRotation.Pitch += MovementBase.DeltaRotation.Pitch;
+		if (!GetCharacterMovement()->ShouldRemainVertical())
+		{
+			NewRotation.Pitch += MovementBase.DeltaRotation.Pitch;
+		}
 		NewRotation.Yaw += MovementBase.DeltaRotation.Yaw;
 		NewRotation.Normalize();
 

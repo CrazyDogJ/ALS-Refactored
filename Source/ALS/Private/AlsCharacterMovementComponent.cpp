@@ -227,8 +227,43 @@ void UAlsCharacterMovementComponent::SetMovementMode(const EMovementMode NewMove
 	}
 }
 
+FQuat UAlsCharacterMovementComponent::GetUprightRotation(const FQuat& Rotation) const
+{
+	if (Rotation.GetUpVector().Equals(-GetGravityDirection(), UE_SMALL_NUMBER))
+	{
+		return Rotation;
+	}
+
+	// Keep the heading in gravity space, including when gravity isn't world -Z.
+	const auto Yaw{(GetGravityToWorldTransform() * Rotation).Rotator().Yaw};
+	return GetWorldToGravityTransform() * FRotator{0.0, Yaw, 0.0}.Quaternion();
+}
+
+bool UAlsCharacterMovementComponent::MoveUpdatedComponentImpl(const FVector& Delta, const FQuat& NewRotation, const bool bSweep,
+                                                              FHitResult* OutHit, const ETeleportType Teleport)
+{
+	// CMC applies root motion rotation after physics, possibly after a mode change in the same move.
+	if (Delta.IsZero() && (HasAnimRootMotion() || CurrentRootMotion.HasOverrideVelocity()) && ShouldRemainVertical())
+	{
+		return Super::MoveUpdatedComponentImpl(Delta, GetUprightRotation(NewRotation), bSweep, OutHit, Teleport);
+	}
+
+	return Super::MoveUpdatedComponentImpl(Delta, NewRotation, bSweep, OutHit, Teleport);
+}
+
 void UAlsCharacterMovementComponent::OnMovementModeChanged(const EMovementMode PreviousMovementMode, const uint8 PreviousCustomMode)
 {
+	// Restore the capsule before floor checks and character callbacks, including on simulated proxies.
+	if (HasValidData() && ShouldRemainVertical())
+	{
+		const auto Rotation{UpdatedComponent->GetComponentQuat()};
+		const auto UprightRotation{GetUprightRotation(Rotation)};
+		if (!Rotation.Equals(UprightRotation, UE_SMALL_NUMBER))
+		{
+			MoveUpdatedComponent(FVector::ZeroVector, UprightRotation, false);
+		}
+	}
+
 	Super::OnMovementModeChanged(PreviousMovementMode, PreviousCustomMode);
 
 	// This removes some very noticeable changes in the mesh location when the
