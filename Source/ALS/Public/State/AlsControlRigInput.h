@@ -41,12 +41,4 @@ struct ALS_API FAlsControlRigInput
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "ALS")
 	FQuat FootRightRotation{ForceInit};
-
-	// Effective lock weights after movement and lock acquisition. The foot
-	// transforms above have already been blended by the animation instance.
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "ALS", Meta = (ClampMin = 0, ClampMax = 1))
-	float FootLeftLockAmount{0.0f};
-
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "ALS", Meta = (ClampMin = 0, ClampMax = 1))
-	float FootRightLockAmount{0.0f};
 };

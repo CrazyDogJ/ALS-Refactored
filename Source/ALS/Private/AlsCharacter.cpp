@@ -1938,12 +1938,7 @@ void AAlsCharacter::ApplyRotationYawSpeedAnimationCurve(const float DeltaTime)
 		return;
 	}
 	
-	auto* Animation{GetAnimationInstance()};
-	float DeltaYawAngle;
-	if (!Animation || !Animation->ConsumeTurnInPlaceYaw(DeltaYawAngle))
-	{
-		DeltaYawAngle = GetMesh()->GetAnimInstance()->GetCurveValue(UAlsConstants::RotationYawSpeedCurveName()) * DeltaTime;
-	}
+	const auto DeltaYawAngle{GetMesh()->GetAnimInstance()->GetCurveValue(UAlsConstants::RotationYawSpeedCurveName()) * DeltaTime};
 	if (FMath::Abs(DeltaYawAngle) > UE_SMALL_NUMBER)
 	{
 		auto NewRotation{GetActorRotation()};

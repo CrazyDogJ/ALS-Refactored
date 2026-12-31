@@ -20,7 +20,7 @@ public class ALS : ModuleRules
 		]);
 
 		PrivateDependencyModuleNames.AddRange([
-			"AnimationCore", "EngineSettings", "NetCore", "PhysicsCore", "Niagara"
+			"EngineSettings", "NetCore", "PhysicsCore", "Niagara"
 		]);
 
 		if (Target.bBuildEditor)
