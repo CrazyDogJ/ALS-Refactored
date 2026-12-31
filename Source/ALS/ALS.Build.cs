@@ -4,8 +4,6 @@ public class ALS : ModuleRules
 {
 	public ALS(ReadOnlyTargetRules target) : base(target)
 	{
-		IncludeOrderVersion = EngineIncludeOrderVersion.Unreal5_8;
-
 		// if (Target.bBuildEditor)
 		// {
 		// 	// Verify that all source files include all required dependencies.
@@ -22,7 +20,7 @@ public class ALS : ModuleRules
 		]);
 
 		PrivateDependencyModuleNames.AddRange([
-			"EngineSettings", "NetCore", "PhysicsCore", "Niagara"
+			"AnimationCore", "EngineSettings", "NetCore", "PhysicsCore", "Niagara"
 		]);
 
 		if (Target.bBuildEditor)

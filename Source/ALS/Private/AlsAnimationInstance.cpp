@@ -2,6 +2,7 @@
 
 #include "AlsAnimationInstanceProxy.h"
 #include "AlsCharacter.h"
+#include "Animation/AnimMontage.h"
 #include "DrawDebugHelpers.h"
 #include "Components/CapsuleComponent.h"
 #include "Components/SkeletalMeshComponent.h"
@@ -30,6 +31,7 @@ void UAlsAnimationInstance::NativeInitializeAnimation()
 {
 	Super::NativeInitializeAnimation();
 
+	TurnMontage.Reset();
 	Character = Cast<AAlsCharacter>(GetOwningActor());
 	
 	const auto* World{GetWorld()};
@@ -252,6 +254,8 @@ FAlsControlRigInput UAlsAnimationInstance::GetControlRigInput() const
 		.FootLeftRotation{FQuat{FeetState.Left.FinalRotation}},
 		.FootRightLocation{FVector{FeetState.Right.FinalLocation}},
 		.FootRightRotation{FQuat{FeetState.Right.FinalRotation}},
+		.FootLeftLockAmount = FeetState.Left.LockAmount,
+		.FootRightLockAmount = FeetState.Right.LockAmount,
 	};
 }
 
@@ -1326,6 +1330,8 @@ void UAlsAnimationInstance::RefreshFeet(const float DeltaTime)
 	ProcessFootLockTeleport(Context);
 	ProcessFootLockBaseChange(Context);
 	RefreshFootLock(Context);
+
+	PreviousFeetComponentTransform = ComponentTransform;
 }
 
 void UAlsAnimationInstance::ProcessFootLockTeleport(const FAlsFootUpdateContext& Context) const
@@ -1435,6 +1441,10 @@ void UAlsAnimationInstance::RefreshFootLock(const FAlsFootUpdateContext& Context
 
 	const auto bNewAmountEqualOne{FAnimWeight::IsFullWeight(NewLockAmount)};
 	const auto bNewAmountGreaterThanPrevious{NewLockAmount > FootState.LockAmount};
+	const auto bTurningInPlace{
+		!LocomotionState.bMoving && LocomotionMode == AlsLocomotionModeTags::Grounded &&
+		(IsSlotActive(UAlsConstants::TurnInPlaceStandingSlotName()) || IsSlotActive(UAlsConstants::TurnInPlaceCrouchingSlotName()))
+	};
 
 	// Update the foot lock amount only if the new amount is less than the current amount or equal to 1. This
 	// allows the foot to blend out from a locked location or lock to a new location, but never blend in.
@@ -1458,8 +1468,13 @@ void UAlsAnimationInstance::RefreshFootLock(const FAlsFootUpdateContext& Context
 				// We use the final transform here (the transform of the foot from the previous frame, but
 				// without the foot IK applied), since using the target transform may cause the foot to teleport.
 
-				TargetLocation = Context.ComponentTransform.TransformPosition(FVector{FootState.FinalLocation});
-				TargetRotation = Context.ComponentTransform.TransformRotation(FQuat{FootState.FinalRotation});
+				// The actor has already turned this tick. Transform the last displayed
+				// pose with its own frame to avoid applying that yaw on touchdown.
+				const auto bUsePreviousFrame{bTurningInPlace && !MovementBase.bHasRelativeLocation &&
+				                             !MovementBase.bBaseChanged && GetWorld()->TimeSince(TeleportedTime) > 0.2f};
+				const auto& Frame{bUsePreviousFrame ? PreviousFeetComponentTransform : Context.ComponentTransform};
+				TargetLocation = Frame.TransformPosition(FVector{FootState.FinalLocation});
+				TargetRotation = Frame.TransformRotation(FQuat{FootState.FinalRotation});
 			}
 
 			if (MovementBase.bHasRelativeLocation)
@@ -1511,7 +1526,13 @@ void UAlsAnimationInstance::RefreshFootLock(const FAlsFootUpdateContext& Context
 	FootState.LockLocation = FVector3f{Context.ComponentTransformInverse.TransformPosition(FootState.LockLocationWorldSpace)};
 	FootState.LockRotation = FQuat4f{Context.ComponentTransformInverse.TransformRotation(FootState.LockRotationWorldSpace)};
 
-	ConstrainFootLock(FootState);
+	// During an authored turn the pelvis can pass the normal anti-twist
+	// limits before the support foot releases. Rewriting the world anchor
+	// here makes the planted foot orbit the actor during that interval.
+	if (!bTurningInPlace)
+	{
+		ConstrainFootLock(FootState);
+	}
 
 	const auto FinalLocation{FMath::Lerp(FootState.TargetLocationWorldSpace, FootState.LockLocationWorldSpace, FootState.LockAmount)};
 
@@ -2033,21 +2054,72 @@ void UAlsAnimationInstance::PlayQueuedTurnInPlaceAnimation()
 	FMontageBlendSettings BlendOutSettings{Settings->TurnInPlace.BlendDuration};
 	BlendOutSettings.BlendMode = EMontageBlendMode::Inertialization;
 
-	PlaySlotAnimationAsDynamicMontage_WithBlendSettings(TurnInPlaceSettings->Sequence, TurnInPlaceState.QueuedSlotName,
-	                                                    BlendInSettings, BlendOutSettings, TurnInPlaceSettings->PlayRate, 1, 0.0f);
+	TurnMontage = PlaySlotAnimationAsDynamicMontage_WithBlendSettings(TurnInPlaceSettings->Sequence, TurnInPlaceState.QueuedSlotName,
+	                                                                  BlendInSettings, BlendOutSettings, TurnInPlaceSettings->PlayRate, 1, 0.0f);
+	LastTurnPosition = 0.0f;
 
 	// Scale the rotation yaw delta (gets scaled in animation graph) to compensate for play rate and turn angle (if allowed).
 
-	TurnInPlaceState.PlayRate = TurnInPlaceSettings->PlayRate;
-
-	if (TurnInPlaceSettings->bScalePlayRateByAnimatedTurnAngle)
-	{
-		TurnInPlaceState.PlayRate *= FMath::Abs(TurnInPlaceState.QueuedTurnYawAngle / TurnInPlaceSettings->AnimatedTurnAngle);
-	}
+	TurnAngleScale = TurnInPlaceSettings->bScalePlayRateByAnimatedTurnAngle && !FMath::IsNearlyZero(TurnInPlaceSettings->AnimatedTurnAngle)
+		                 ? FMath::Abs(TurnInPlaceState.QueuedTurnYawAngle / TurnInPlaceSettings->AnimatedTurnAngle)
+		                 : 1.0f;
+	TurnInPlaceState.PlayRate = TurnInPlaceSettings->PlayRate * TurnAngleScale;
 
 	TurnInPlaceState.QueuedSettings = nullptr;
 	TurnInPlaceState.QueuedSlotName = NAME_None;
 	TurnInPlaceState.QueuedTurnYawAngle = 0.0f;
+}
+
+bool UAlsAnimationInstance::ConsumeTurnInPlaceYaw(float& DeltaYaw)
+{
+	check(IsInGameThread())
+
+	const auto* Montage{TurnMontage.Get()};
+	const auto* Instance{Montage ? GetActiveInstanceForMontage(Montage) : nullptr};
+	if (!Instance)
+	{
+		TurnMontage.Reset();
+		return false;
+	}
+
+	const auto* Sequence{Montage->GetFirstAnimReference()};
+	const auto Curve{UAlsConstants::RotationYawSpeedCurveName()};
+	if (!Sequence || Sequence->RateScale != 1.0f || !Sequence->HasCurveData(Curve))
+	{
+		return false;
+	}
+
+	// The mesh has evaluated the previous pose. Its montage position, IK sockets
+	// and lock curves all refer to that pose. Advance once per evaluated interval,
+	// even if this actor and its mesh tick at different rates.
+	const auto Position{Instance->GetPosition()};
+	// Discard intervals skipped while movement or an action owned rotation.
+	const auto Previous{FMath::Max(LastTurnPosition, Position - Instance->GetDeltaMoved())};
+	LastTurnPosition = Position;
+	DeltaYaw = 0.0f;
+	if (Position <= Previous)
+	{
+		return true;
+	}
+
+	// CalculateRotationYawSpeed stores the angular delta at the END of each
+	// sampled interval. Integrate fractional intervals alike. Montage time
+	// already includes the playback rate, so only apply the angle scale here.
+	const auto Rate{Sequence->GetSamplingFrameRate().AsDecimal()};
+	if (!FMath::IsFinite(Rate) || Rate <= 0.0)
+	{
+		return false;
+	}
+	const auto Start{Previous * Rate};
+	const auto End{Position * Rate};
+	for (auto Frame{FMath::FloorToInt(Start)}; Frame < End; ++Frame)
+	{
+		const auto Fraction{FMath::Min(End, Frame + 1.0) - FMath::Max(Start, static_cast<double>(Frame))};
+		const auto Speed{Sequence->EvaluateCurveData(Curve, FAnimExtractContext{(Frame + 1.0) / Rate})};
+		DeltaYaw += UE_REAL_TO_FLOAT(Speed * Fraction / Rate);
+	}
+	DeltaYaw *= TurnAngleScale;
+	return true;
 }
 
 void UAlsAnimationInstance::RefreshRagdollingOnGameThread()

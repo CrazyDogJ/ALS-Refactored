@@ -293,6 +293,8 @@ private:
 
 	void RefreshFootLock(const FAlsFootUpdateContext& Context) const;
 
+	FTransform PreviousFeetComponentTransform{FTransform::Identity};
+
 	void ConstrainFootLock(FAlsFootState& FootState) const;
 
 	// Transitions
@@ -341,6 +343,9 @@ protected:
 public:
 	virtual bool IsTurnInPlaceAllowed();
 
+	/// Consume the authored rotation up to the same pose used by foot locking.
+	bool ConsumeTurnInPlaceYaw(float& DeltaYaw);
+
 protected:
 	UFUNCTION(BlueprintCallable, Category = "ALS|Animation Instance", Meta = (BlueprintThreadSafe))
 	void InitializeTurnInPlace();
@@ -350,6 +355,10 @@ protected:
 
 private:
 	void PlayQueuedTurnInPlaceAnimation();
+
+	TWeakObjectPtr<UAnimMontage> TurnMontage;
+	float LastTurnPosition{0.0f};
+	float TurnAngleScale{1.0f};
 
 	// Ragdolling
 
